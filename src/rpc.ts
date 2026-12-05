@@ -1,0 +1,295 @@
+import { Rpc } from "@opencode/plugin/rpc";
+import type { PresetId, SrtProfileConfig } from "./config.js";
+
+export type { PresetId, SrtProfileConfig };
+
+export interface McpServerStatusItem {
+  name: string;
+  type: "local" | "remote";
+  sandboxable: boolean;
+  sandboxEnabled: boolean;
+  hasCustomConfig: boolean;
+  command?: string[];
+  url?: string;
+  cwd?: string;
+  disabled: boolean;
+  runtimeStatus: string;
+  runtimeError?: string;
+  profilePath?: string;
+  config: SrtProfileConfig;
+}
+
+export interface McpSandboxStatusPayload {
+  srtAvailable: boolean;
+  srtSource: "custom" | "path" | "bundled" | "unavailable";
+  srtCommand: string[];
+  configPath: string;
+  profilesDir: string;
+  template: SrtProfileConfig;
+  servers: McpServerStatusItem[];
+  localCount: number;
+  sandboxedCount: number;
+  remoteCount: number;
+}
+
+const SRT_PROFILE_SCHEMA = {
+  type: "object",
+  properties: {
+    network: {
+      type: "object",
+      properties: {
+        allowedDomains: { type: "array", items: { type: "string" } },
+        deniedDomains: { type: "array", items: { type: "string" } },
+        allowLocalBinding: { type: "boolean" },
+        allowAllUnixSockets: { type: "boolean" },
+        allowUnixSockets: { type: "array", items: { type: "string" } },
+      },
+      required: [
+        "allowedDomains",
+        "deniedDomains",
+        "allowLocalBinding",
+        "allowAllUnixSockets",
+        "allowUnixSockets",
+      ],
+      additionalProperties: false,
+    },
+    filesystem: {
+      type: "object",
+      properties: {
+        denyRead: { type: "array", items: { type: "string" } },
+        allowRead: { type: "array", items: { type: "string" } },
+        allowWrite: { type: "array", items: { type: "string" } },
+        denyWrite: { type: "array", items: { type: "string" } },
+      },
+      required: ["denyRead", "allowRead", "allowWrite", "denyWrite"],
+      additionalProperties: false,
+    },
+    allowPty: { type: "boolean" },
+    enableWeakerNestedSandbox: { type: "boolean" },
+  },
+  required: ["network", "filesystem", "allowPty", "enableWeakerNestedSandbox"],
+  additionalProperties: false,
+} as const;
+
+const SERVER_STATUS_ITEM_SCHEMA = {
+  type: "object",
+  properties: {
+    name: { type: "string" },
+    type: { type: "string", enum: ["local", "remote"] },
+    sandboxable: { type: "boolean" },
+    sandboxEnabled: { type: "boolean" },
+    hasCustomConfig: { type: "boolean" },
+    command: { type: "array", items: { type: "string" } },
+    url: { type: "string" },
+    cwd: { type: "string" },
+    disabled: { type: "boolean" },
+    runtimeStatus: { type: "string" },
+    runtimeError: { type: "string" },
+    profilePath: { type: "string" },
+    config: SRT_PROFILE_SCHEMA,
+  },
+  required: [
+    "name",
+    "type",
+    "sandboxable",
+    "sandboxEnabled",
+    "hasCustomConfig",
+    "disabled",
+    "runtimeStatus",
+    "config",
+  ],
+  additionalProperties: false,
+} as const;
+
+const STATUS_PAYLOAD_SCHEMA = {
+  type: "object",
+  properties: {
+    srtAvailable: { type: "boolean" },
+    srtSource: { type: "string", enum: ["custom", "path", "bundled", "unavailable"] },
+    srtCommand: { type: "array", items: { type: "string" } },
+    configPath: { type: "string" },
+    profilesDir: { type: "string" },
+    template: SRT_PROFILE_SCHEMA,
+    servers: { type: "array", items: SERVER_STATUS_ITEM_SCHEMA },
+    localCount: { type: "number" },
+    sandboxedCount: { type: "number" },
+    remoteCount: { type: "number" },
+  },
+  required: [
+    "srtAvailable",
+    "srtSource",
+    "srtCommand",
+    "configPath",
+    "profilesDir",
+    "template",
+    "servers",
+    "localCount",
+    "sandboxedCount",
+    "remoteCount",
+  ],
+  additionalProperties: false,
+} as const;
+
+const ACTION_RESULT_SCHEMA = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    message: { type: "string" },
+    status: STATUS_PAYLOAD_SCHEMA,
+  },
+  required: ["ok", "message", "status"],
+  additionalProperties: false,
+} as const;
+
+export const McpSandboxRpc = Rpc.define({
+  id: "mcp-sandbox",
+  methods: {
+    status: {
+      input: { type: "object", additionalProperties: false },
+      output: STATUS_PAYLOAD_SCHEMA,
+    },
+    toggleServer: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          enabled: { type: "boolean" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    enableAllLocal: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    disableAllLocal: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    applyTemplateToServer: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          enable: { type: "boolean" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    applyTemplateToAll: {
+      input: {
+        type: "object",
+        properties: {
+          enable: { type: "boolean" },
+        },
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    updateTemplate: {
+      input: {
+        type: "object",
+        properties: {
+          template: SRT_PROFILE_SCHEMA,
+        },
+        required: ["template"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    applyPresetToTemplate: {
+      input: {
+        type: "object",
+        properties: {
+          presetId: { type: "string", enum: ["strict", "workspace", "networked-npm"] },
+        },
+        required: ["presetId"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    updateServerConfig: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          config: SRT_PROFILE_SCHEMA,
+          enabled: { type: "boolean" },
+        },
+        required: ["name", "config"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    reloadMcps: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+  },
+  events: {
+    changed: {
+      schema: {
+        type: "object",
+        additionalProperties: false,
+      },
+    },
+    notify: {
+      schema: {
+        type: "object",
+        properties: {
+          variant: { type: "string", enum: ["info", "success", "warning", "error"] },
+          title: { type: "string" },
+          message: { type: "string" },
+        },
+        required: ["variant", "title", "message"],
+        additionalProperties: false,
+      },
+    },
+  },
+});
+
+export interface McpSandboxActionResult {
+  ok: boolean;
+  message: string;
+  status?: McpSandboxStatusPayload;
+}
+
+export function parseActionResult(raw: unknown): McpSandboxActionResult {
+  if (!isRecord(raw)) {
+    return { ok: false, message: "Invalid RPC response" };
+  }
+  return {
+    ok: raw.ok === true,
+    message: typeof raw.message === "string" ? raw.message : "",
+    status: isRecord(raw.status) ? (raw.status as unknown as McpSandboxStatusPayload) : undefined,
+  };
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+export function formatRpcError(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return String(error);
+}
+
+export function parseListInput(raw: string): string[] {
+  return [
+    ...new Set(
+      raw
+        .split(/[\n,]+/)
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0),
+    ),
+  ];
+}
+
+export function formatListInput(items: readonly string[]): string {
+  return items.join(", ");
+}

@@ -1,0 +1,77 @@
+{
+  "name": "@bramvanoploo/opencode-mcp-sandbox",
+  "version": "0.1.0",
+  "description": "One-click Anthropic Sandbox Runtime (srt) sandboxing for local MCP servers in OpenCode Desktop and TUI",
+  "homepage": "https://github.com/bramvanoploo/opencode-mcp-sandbox#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bramvanoploo/opencode-mcp-sandbox.git"
+  },
+  "bugs": {
+    "url": "https://github.com/bramvanoploo/opencode-mcp-sandbox/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "mcp",
+    "sandbox",
+    "srt",
+    "bubblewrap",
+    "sandbox-exec"
+  ],
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js"
+    },
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "import": "./dist/rpc.js"
+    },
+    "./gui-experimental": {
+      "require": "./dist/gui-experimental.cjs",
+      "default": "./dist/gui-experimental.cjs"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && vite build",
+    "check": "tsc --noEmit",
+    "test": "vite build && tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
+    "all": "npm run check && npm run build && npm test"
+  },
+  "dependencies": {
+    "@carderne/sandbox-runtime": "^0.0.81",
+    "@opencode/plugin": "^2.4.4"
+  },
+  "peerDependencies": {
+    "effect": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "effect": "^4.0.0",
+    "solid-js": "^1.9.20",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}
