@@ -776,6 +776,57 @@ export default Plugin.define({
               </Show>
             </ctx.ui.SettingsSection>
           </Show>
+
+          <ctx.ui.SettingsSection title="Links">
+            <ctx.ui.SettingsRow
+              title="GitHub repository"
+              description="Source code, releases, and documentation."
+            >
+              <ctx.ui.Button
+                variant="neutral"
+                icon="github"
+                onClick={() =>
+                  void ctx.system.openExternal(
+                    "https://github.com/bramvanoploo/opencode-mcp-sandbox",
+                  )
+                }
+              >
+                Open GitHub
+              </ctx.ui.Button>
+            </ctx.ui.SettingsRow>
+            <ctx.ui.SettingsRow
+              title="Issue tracker"
+              description="Report bugs or request new features."
+            >
+              <ctx.ui.Button
+                variant="neutral"
+                icon="circle-exclamation"
+                onClick={() =>
+                  void ctx.system.openExternal(
+                    "https://github.com/bramvanoploo/opencode-mcp-sandbox/issues",
+                  )
+                }
+              >
+                Open Issues
+              </ctx.ui.Button>
+            </ctx.ui.SettingsRow>
+            <ctx.ui.SettingsRow
+              title="npm package"
+              description="Published @bramvanoploo/opencode-mcp-sandbox package on npmjs."
+            >
+              <ctx.ui.Button
+                variant="neutral"
+                icon="cube"
+                onClick={() =>
+                  void ctx.system.openExternal(
+                    "https://www.npmjs.com/package/@bramvanoploo/opencode-mcp-sandbox",
+                  )
+                }
+              >
+                Open npm
+              </ctx.ui.Button>
+            </ctx.ui.SettingsRow>
+          </ctx.ui.SettingsSection>
         </ctx.ui.SettingsLayout>
       ),
     });
