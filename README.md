@@ -2,21 +2,12 @@
 
 One-click [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) (`srt` fork with macOS, Linux, and Windows support) sandboxing for local MCP servers in [OpenCode](https://opencode.ai/) Desktop and TUI (v2 plugin API).
 
-Complements [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) by sandboxing **local MCP server processes** spawned by OpenCode, while automatically skipping **remote** MCP servers (`http`/`sse`).
+## Companion Plugin
 
-## Features
+`@bramvanoploo/opencode-mcp-sandbox` and [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-sandbox)) are **companion plugins** designed to be used together:
 
-- **One-click sandboxing**: Sandbox or unsandbox all local MCP servers at once, or toggle individual local MCP servers with a single switch.
-- **Local vs. Remote awareness**: Automatically distinguishes `local` from `remote` MCP servers — remote servers are shown in a separate collapsed section and never modified.
-- **Pre-configurable default template**: Configure your own default `srt` template (or load built-in `strict`, `workspace`, or `networked-npm` presets) and apply it to one or all local MCP servers.
-- **Per-MCP customization**: Override network and filesystem rules (`allowedDomains`, `deniedDomains`, `allowRead`, `denyRead`, `allowWrite`, `denyWrite`, `allowLocalBinding`, `allowAllUnixSockets`, `allowPty`, `enableWeakerNestedSandbox`) independently for each local MCP server, with live `Default template` / `Modified` status indicators.
-- **Bounded per-MCP sandbox logs**: View allowed, blocked, and sandbox startup events per local MCP server stored in `~/.config/opencode/mcp-sandbox/logs/` (capped at 256 KB active + 256 KB rotated = 512 KB max per server, read on demand with zero background polling, ANSI/control-character sanitized, and secret CLI arguments omitted).
-- **Fail-closed & self-protecting security**: Mandatory `denyWrite` protection for `opencode.json*`, `sandbox.json`, `mcp-sandbox.json`, generated `srt` profiles, audit logs, and plugin `dist/`; fail-closed enforcement when `srt` is unavailable or `mcp-sandbox.json` is malformed; atomic `0o600` file writes inside `0o700` directories; and symlink refusal on log reads and writes.
-- **OpenCode Desktop & TUI**:
-  - **Desktop**: **Settings → MCP Sandbox** page + Command Palette actions.
-  - **TUI**: Command Palette actions using native interactive dialogs (`select`, `prompt`, `alert`, `toast`).
-- **Non-destructive**: Your `opencode.json` is never modified — sandboxing is applied in memory at runtime via `ctx.mcp.transform`.
-- **Cross-platform (`@carderne/sandbox-runtime`)**: Bundles `@carderne/sandbox-runtime` for macOS (`sandbox-exec`), Linux (`bubblewrap`), and Windows (`srt-sandbox` + WFP), with optional `srtCommand` override in `mcp-sandbox.json`.
+- **[`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox)** sandboxes OpenCode's built-in file tools (`read`, `write`, `edit`, `patch`, `glob`, `grep`, `list`), `webfetch`, and `shell`/`bash` commands.
+- **`@bramvanoploo/opencode-mcp-sandbox`** (this plugin) sandboxes the **local MCP server processes** spawned by OpenCode — closing the gap that `opencode-sandbox` cannot intercept — while automatically skipping **remote** MCP servers (`http`/`sse`).
 
 ## Prerequisites
 
@@ -71,57 +62,12 @@ Then add `/path/to/opencode-mcp-sandbox` to `"plugins"` in `~/.config/opencode/o
    ```
 3. Restart OpenCode (and `opencode service restart` if the background server is running).
 
-## How It Works
+## Documentation
 
-1. Your `opencode.json` `mcp` section stays untouched on disk.
-2. Sandbox state, your default template, and per-server rules are stored in `~/.config/opencode/mcp-sandbox.json` (respecting `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME`).
-3. For each enabled `local` MCP server, the plugin writes a dedicated `srt` settings JSON file in `~/.config/opencode/mcp-sandbox/profiles/` and writes bounded JSONL audit logs in `~/.config/opencode/mcp-sandbox/logs/`.
-4. Using OpenCode's `ctx.mcp.transform` hook, each enabled `local` server's in-memory `command` is wrapped via `mcp-log-wrapper.js` (passing `stdin`/`stdout` straight through with `inherit` and asynchronously recording sandbox-relevant `stderr` lines) around `srt`:
-   ```text
-   node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>.jsonl --name <server> -- \
-     <srt-runner> --settings ~/.config/opencode/mcp-sandbox/profiles/<server>.json -- <original command...>
-   ```
-   Toggling a server off or reloading calls `ctx.mcp.reload()`, immediately restoring the original unwrapped command.
-
-## Security Hardening
-
-- **Fail-closed enforcement**: If `srt` is unavailable for an enabled local MCP server, or if `mcp-sandbox.json` fails to parse on startup, affected local servers are marked `disabled` so they never run unsandboxed. If `mcp-sandbox.json` becomes corrupted mid-session, the last known-good configuration remains enforced and mutating RPCs refuse to overwrite the file.
-- **Mandatory protected `denyWrite` paths**: Every generated `srt` profile automatically denies writes to `mcp-sandbox.json`, `profiles/`, `logs/`, `opencode.json`, `opencode.jsonc`, `sandbox.json` (global and `.opencode/`), and the plugin's `dist/` directory.
-- **Input & config validation**: Rejects `"*"` blanket domain wildcards, URL schemes/paths in domain patterns, control characters in domains/paths/`srtCommand`, and prototype-pollution keys (`__proto__`, `constructor`, `prototype`).
-- **Private atomic writes & symlink guards**: Config and profile files are written atomically with `0o600` permissions inside `0o700` directories; log readers and writers refuse symbolic link targets and bound queued writes (`256` max pending) against `stderr` floods.
-- **Secret-free startup logs**: Log headers record the server `--name` rather than raw CLI arguments, preventing tokens or API keys passed on MCP commands from leaking into log files.
-
-## Usage
-
-### OpenCode Desktop
-
-Open **Settings → MCP Sandbox**:
-- **Overview & Quick Actions**: One-click **Sandbox all local**, **Unsandbox all**, and **Apply template to all** buttons, an **Open mcp-sandbox.json** button (auto-creates the file if missing), and a **Configuration error** banner whenever `mcp-sandbox.json` fails to parse.
-- **Default Template**: Collapsed by default behind **Configure / Collapse**; load a preset (`strict`, `workspace`, `networked-npm`) or edit the template fields and click **Save template**.
-- **Local MCP Servers**: Shows each local server's live connection status (`connected`, `failed`, etc.) and whether it uses `Default template` or `Modified`. Each row includes:
-  - **Logs**: Collapsible per-server log viewer with **All / Allowed / Blocked** filters, **Refresh**, and **Clear**.
-  - **Configure / Collapse**: Inline editor with **Load default template**, **Preview srt JSON**, and **Save & reload MCP**.
-  - **Apply template**: Resets that server back to the default template.
-  - **Switch**: Enables or disables `srt` sandboxing for that server.
-- **Remote MCP Servers**: Separate section below local servers, collapsed by default behind **Show / Hide**, listing remote HTTP/SSE servers as non-sandboxable.
-
-### OpenCode TUI
-
-Open the Command Palette (`Ctrl+P` or `/`) and search for **MCP Sandbox**:
-- `MCP Sandbox: Manage servers` — interactive menu to bulk-enable/disable, edit the template, or manage/customize individual local servers (including **View sandbox logs (allowed / blocked)** and **Clear sandbox logs**)
-- `MCP Sandbox: Sandbox all local servers`
-- `MCP Sandbox: Unsandbox all local servers`
-- `MCP Sandbox: Apply template to all local servers`
-- `MCP Sandbox: Edit default template`
-- `MCP Sandbox: Show status` — displays runtime info, server sandbox states, and any `Config error`
-
-## Built-in Presets
-
-| Preset | Network | Filesystem Read | Filesystem Write |
-| --- | --- | --- | --- |
-| `strict` (default) | All blocked | Allow `.`; deny `~/.ssh`, `~/.aws`, `~/.gnupg` | Allow `/tmp`; deny `.env`, `.env.*`, `*.pem`, `*.key` |
-| `workspace` | All blocked | Allow `.`; deny `~/.ssh`, `~/.aws`, `~/.gnupg` | Allow `.`, `/tmp`; deny `.env`, `.env.*`, `*.pem`, `*.key` |
-| `networked-npm` | `registry.npmjs.org`, `*.npmjs.org`, `github.com`, `*.github.com` | Allow `.`; deny `~/.ssh`, `~/.aws`, `~/.gnupg` | Allow `/tmp`; deny `.env`, `.env.*`, `*.pem`, `*.key` |
+- [Configuration & Presets](./documentation/configuration.md) — `mcp-sandbox.json`, JSONC support, built-in presets (`strict`, `workspace`, `networked-npm`), `srtCommand`, and in-memory `ctx.mcp.transform` wrapping.
+- [Desktop UI & TUI Commands](./documentation/desktop-and-tui.md) — **Settings → MCP Sandbox** (collapsible template, per-server inline editor, `Default template` / `Modified` badges, log viewer, collapsed remote servers) and TUI Command Palette actions.
+- [Bounded Per-MCP Sandbox Logging](./documentation/logging.md) — `mcp-log-wrapper.js` `stdio` pass-through, 256 KB/512 KB bounded rotation, backpressure, sanitization, and symlink guards.
+- [Security Model & Hardening](./documentation/security.md) — fail-closed enforcement, mandatory protected `denyWrite` paths, domain/path validation, and private atomic writes.
 
 ## Development
 
@@ -136,4 +82,4 @@ npm run test:coverage
 - [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) by Chris Arderne (`@carderne`), forked from Anthropic's [`sandbox-runtime`](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`)
 - [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin) — OpenCode v2 plugin SDK
 - [`solid-js`](https://www.solidjs.com/) — reactive UI for the OpenCode Desktop settings interface
-- [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) — companion OS-level sandboxing plugin for OpenCode file tools and shell commands
+- [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-sandbox)) — companion OS-level sandboxing plugin for OpenCode file tools, `webfetch`, and shell commands
