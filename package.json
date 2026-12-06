@@ -59,7 +59,8 @@
     "check": "tsc --noEmit",
     "test": "vite build && tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
     "test:coverage": "vite build && tsc -p tsconfig.test.json && node --test --experimental-test-coverage --test-coverage-include='.test-build/src/**' .test-build/test/*.test.js",
-    "all": "npm run check && npm run build && npm test"
+    "all": "npm run check && npm run build && npm test",
+    "prepublishOnly": "npm run all"
   },
   "dependencies": {
     "@carderne/sandbox-runtime": "^0.0.81",
