@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -35,6 +36,11 @@ export interface McpSandboxConfigFile {
   servers: Record<string, McpServerSandboxEntry>;
 }
 
+export interface LoadedMcpSandboxConfig {
+  config: McpSandboxConfigFile;
+  parseError?: string;
+}
+
 export type PresetId = "strict" | "workspace" | "networked-npm";
 
 export interface PresetDefinition {
@@ -44,11 +50,26 @@ export interface PresetDefinition {
   profile: SrtProfileConfig;
 }
 
+export interface ConfigPaths {
+  configDir: string;
+  configPath: string;
+  profilesDir: string;
+  logsDir: string;
+}
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+// Reject control characters (including NUL, CR, LF) that can corrupt sandbox profiles or spawn args.
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/;
+// Valid hostname, wildcard domain (*.example.com), or IPv4/localhost pattern (no scheme/path/whitespace).
+const DOMAIN_PATTERN_RE =
+  /^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
+
 export const PRESETS: readonly PresetDefinition[] = [
   {
     id: "strict",
     label: "Strict (No network, read workspace, write /tmp)",
-    description: "Blocks all network access, blocks sensitive credential dirs, allows reading '.' and writing '/tmp'.",
+    description:
+      "Blocks all network access, blocks sensitive credential dirs, allows reading '.' and writing '/tmp'.",
     profile: {
       network: {
         allowedDomains: [],
@@ -70,7 +91,8 @@ export const PRESETS: readonly PresetDefinition[] = [
   {
     id: "workspace",
     label: "Workspace (No network, read/write workspace)",
-    description: "Blocks network access and sensitive credential dirs, allows reading and writing in '.' and '/tmp'.",
+    description:
+      "Blocks network access and sensitive credential dirs, allows reading and writing in '.' and '/tmp'.",
     profile: {
       network: {
         allowedDomains: [],
@@ -92,7 +114,8 @@ export const PRESETS: readonly PresetDefinition[] = [
   {
     id: "networked-npm",
     label: "Networked (npm + GitHub, read workspace, write /tmp)",
-    description: "Allows npm registry and GitHub domains while keeping filesystem writes restricted to '/tmp'.",
+    description:
+      "Allows npm registry and GitHub domains while keeping filesystem writes restricted to '/tmp'.",
     profile: {
       network: {
         allowedDomains: ["registry.npmjs.org", "*.npmjs.org", "github.com", "*.github.com"],
@@ -112,6 +135,10 @@ export const PRESETS: readonly PresetDefinition[] = [
     },
   },
 ];
+
+export function isSafeObjectKey(key: string): boolean {
+  return key.length > 0 && !FORBIDDEN_KEYS.has(key) && !CONTROL_CHARS_RE.test(key);
+}
 
 export function cloneProfile(profile: SrtProfileConfig): SrtProfileConfig {
   return {
@@ -163,11 +190,7 @@ export function getPresetById(id: PresetId): SrtProfileConfig | undefined {
   return found ? cloneProfile(found.profile) : undefined;
 }
 
-export function getConfigPaths(env: NodeJS.ProcessEnv = process.env): {
-  configDir: string;
-  configPath: string;
-  profilesDir: string;
-} {
+export function getConfigPaths(env: NodeJS.ProcessEnv = process.env): ConfigPaths {
   const opencodeConfigDir = env.OPENCODE_CONFIG_DIR?.trim();
   const xdgConfigHome = env.XDG_CONFIG_HOME?.trim();
   const configDir = opencodeConfigDir
@@ -180,15 +203,61 @@ export function getConfigPaths(env: NodeJS.ProcessEnv = process.env): {
     configDir,
     configPath: join(configDir, "mcp-sandbox.json"),
     profilesDir: join(configDir, "mcp-sandbox", "profiles"),
+    logsDir: join(configDir, "mcp-sandbox", "logs"),
   };
 }
 
-function uniqueStrings(value: unknown, fallback: string[] = []): string[] {
+/**
+ * Mandatory write-protected paths injected into every generated srt profile so
+ * a sandboxed MCP server cannot tamper with OpenCode config, sandbox rules,
+ * generated srt profiles, or its own audit logs.
+ */
+export function getMandatoryProtectedWritePaths(
+  paths: ConfigPaths,
+  extraProtectedPaths: readonly string[] = [],
+): string[] {
+  return [
+    ...new Set([
+      paths.configPath,
+      paths.profilesDir,
+      paths.logsDir,
+      join(paths.configDir, "opencode.json"),
+      join(paths.configDir, "opencode.jsonc"),
+      join(paths.configDir, "sandbox.json"),
+      "opencode.json",
+      "opencode.jsonc",
+      ".opencode/opencode.json",
+      ".opencode/opencode.jsonc",
+      ".opencode/sandbox.json",
+      ...extraProtectedPaths,
+    ]),
+  ];
+}
+
+function sanitizePathList(value: unknown, fallback: string[] = []): string[] {
+  if (!Array.isArray(value)) return [...fallback];
+  const items = value
+    .filter((item): item is string => typeof item === "string" && !CONTROL_CHARS_RE.test(item))
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  return [...new Set(items)];
+}
+
+export function sanitizeDomainPattern(raw: string): string | undefined {
+  if (CONTROL_CHARS_RE.test(raw)) return undefined;
+  const cleaned = raw.trim().toLowerCase().replace(/\.+$/, "");
+  if (!cleaned) return undefined;
+  if (cleaned === "*") return undefined;
+  if (!DOMAIN_PATTERN_RE.test(cleaned)) return undefined;
+  return cleaned;
+}
+
+function sanitizeDomainList(value: unknown, fallback: string[] = []): string[] {
   if (!Array.isArray(value)) return [...fallback];
   const items = value
     .filter((item): item is string => typeof item === "string")
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
+    .map(sanitizeDomainPattern)
+    .filter((item): item is string => item !== undefined);
   return [...new Set(items)];
 }
 
@@ -196,15 +265,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-export function normalizeProfile(raw: unknown, fallback: SrtProfileConfig = createDefaultTemplate()): SrtProfileConfig {
+export function normalizeProfile(
+  raw: unknown,
+  fallback: SrtProfileConfig = createDefaultTemplate(),
+): SrtProfileConfig {
   if (!isRecord(raw)) return cloneProfile(fallback);
   const net = isRecord(raw.network) ? raw.network : {};
   const fs = isRecord(raw.filesystem) ? raw.filesystem : {};
 
   return {
     network: {
-      allowedDomains: uniqueStrings(net.allowedDomains, fallback.network.allowedDomains),
-      deniedDomains: uniqueStrings(net.deniedDomains, fallback.network.deniedDomains),
+      allowedDomains: sanitizeDomainList(net.allowedDomains, fallback.network.allowedDomains),
+      deniedDomains: sanitizeDomainList(net.deniedDomains, fallback.network.deniedDomains),
       allowLocalBinding:
         typeof net.allowLocalBinding === "boolean"
           ? net.allowLocalBinding
@@ -213,13 +285,13 @@ export function normalizeProfile(raw: unknown, fallback: SrtProfileConfig = crea
         typeof net.allowAllUnixSockets === "boolean"
           ? net.allowAllUnixSockets
           : fallback.network.allowAllUnixSockets,
-      allowUnixSockets: uniqueStrings(net.allowUnixSockets, fallback.network.allowUnixSockets),
+      allowUnixSockets: sanitizePathList(net.allowUnixSockets, fallback.network.allowUnixSockets),
     },
     filesystem: {
-      denyRead: uniqueStrings(fs.denyRead, fallback.filesystem.denyRead),
-      allowRead: uniqueStrings(fs.allowRead, fallback.filesystem.allowRead),
-      allowWrite: uniqueStrings(fs.allowWrite, fallback.filesystem.allowWrite),
-      denyWrite: uniqueStrings(fs.denyWrite, fallback.filesystem.denyWrite),
+      denyRead: sanitizePathList(fs.denyRead, fallback.filesystem.denyRead),
+      allowRead: sanitizePathList(fs.allowRead, fallback.filesystem.allowRead),
+      allowWrite: sanitizePathList(fs.allowWrite, fallback.filesystem.allowWrite),
+      denyWrite: sanitizePathList(fs.denyWrite, fallback.filesystem.denyWrite),
     },
     allowPty: typeof raw.allowPty === "boolean" ? raw.allowPty : fallback.allowPty,
     enableWeakerNestedSandbox:
@@ -295,12 +367,14 @@ export function stripJsonComments(input: string): string {
   return result;
 }
 
-export function loadMcpSandboxConfig(configPath: string): McpSandboxConfigFile {
+export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandboxConfig {
   const defaultTemplate = createDefaultTemplate();
   if (!existsSync(configPath)) {
     return {
-      template: defaultTemplate,
-      servers: {},
+      config: {
+        template: defaultTemplate,
+        servers: Object.create(null) as Record<string, McpServerSandboxEntry>,
+      },
     };
   }
 
@@ -308,15 +382,21 @@ export function loadMcpSandboxConfig(configPath: string): McpSandboxConfigFile {
     const rawText = readFileSync(configPath, "utf8");
     const parsed = JSON.parse(stripJsonComments(rawText)) as unknown;
     if (!isRecord(parsed)) {
-      return { template: defaultTemplate, servers: {} };
+      return {
+        config: {
+          template: defaultTemplate,
+          servers: Object.create(null) as Record<string, McpServerSandboxEntry>,
+        },
+        parseError: `Config file ${configPath} must contain a JSON object.`,
+      };
     }
 
     const template = normalizeProfile(parsed.template, defaultTemplate);
-    const servers: Record<string, McpServerSandboxEntry> = {};
+    const servers = Object.create(null) as Record<string, McpServerSandboxEntry>;
 
     if (isRecord(parsed.servers)) {
       for (const [name, entry] of Object.entries(parsed.servers)) {
-        if (!isRecord(entry)) continue;
+        if (!isSafeObjectKey(name) || !isRecord(entry)) continue;
         servers[name] = {
           enabled: entry.enabled === true,
           config: normalizeProfile(entry.config, template),
@@ -325,25 +405,66 @@ export function loadMcpSandboxConfig(configPath: string): McpSandboxConfigFile {
     }
 
     const srtCommand = Array.isArray(parsed.srtCommand)
-      ? parsed.srtCommand.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      ? parsed.srtCommand
+          .filter(
+            (item): item is string =>
+              typeof item === "string" &&
+              item.trim().length > 0 &&
+              !CONTROL_CHARS_RE.test(item),
+          )
+          .map((item) => item.trim())
       : undefined;
 
     return {
-      ...(srtCommand && srtCommand.length > 0 ? { srtCommand } : {}),
-      template,
-      servers,
+      config: {
+        ...(srtCommand && srtCommand.length > 0 ? { srtCommand } : {}),
+        template,
+        servers,
+      },
     };
-  } catch {
+  } catch (error) {
     return {
-      template: defaultTemplate,
-      servers: {},
+      config: {
+        template: defaultTemplate,
+        servers: Object.create(null) as Record<string, McpServerSandboxEntry>,
+      },
+      parseError: `Failed to parse ${configPath}: ${error instanceof Error ? error.message : String(error)}`,
     };
   }
 }
 
+export function loadMcpSandboxConfig(configPath: string): McpSandboxConfigFile {
+  return loadMcpSandboxConfigDetailed(configPath).config;
+}
+
+/**
+ * Atomically write a private (0o600) file inside a private (0o700) directory.
+ */
+export function writePrivateFileAtomic(filePath: string, content: string): void {
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
+}
+
 export function saveMcpSandboxConfig(configPath: string, config: McpSandboxConfigFile): void {
-  mkdirSync(dirname(configPath), { recursive: true });
-  writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  const cleanServers: Record<string, McpServerSandboxEntry> = {};
+  for (const [name, entry] of Object.entries(config.servers)) {
+    if (!isSafeObjectKey(name)) continue;
+    cleanServers[name] = entry;
+  }
+  const serializable: McpSandboxConfigFile = {
+    ...(config.srtCommand && config.srtCommand.length > 0 ? { srtCommand: config.srtCommand } : {}),
+    template: config.template,
+    servers: cleanServers,
+  };
+  writePrivateFileAtomic(configPath, `${JSON.stringify(serializable, null, 2)}\n`);
 }
 
 export interface SrtSettingsJson {
@@ -367,8 +488,10 @@ export interface SrtSettingsJson {
 export function toSrtSettingsJson(
   profile: SrtProfileConfig,
   extraAllowRead: readonly string[] = [],
+  extraDenyWrite: readonly string[] = [],
 ): SrtSettingsJson {
   const allowRead = [...new Set([...profile.filesystem.allowRead, ...extraAllowRead])];
+  const denyWrite = [...new Set([...profile.filesystem.denyWrite, ...extraDenyWrite])];
   return {
     network: {
       allowedDomains: [...profile.network.allowedDomains],
@@ -383,7 +506,7 @@ export function toSrtSettingsJson(
       denyRead: [...profile.filesystem.denyRead],
       allowRead,
       allowWrite: [...profile.filesystem.allowWrite],
-      denyWrite: [...profile.filesystem.denyWrite],
+      denyWrite,
     },
     ...(profile.allowPty ? { allowPty: true } : {}),
     ...(profile.enableWeakerNestedSandbox ? { enableWeakerNestedSandbox: true } : {}),

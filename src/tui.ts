@@ -5,11 +5,14 @@ import { cloneProfile, PRESETS, toSrtSettingsJson, type SrtProfileConfig } from 
 import {
   formatListInput,
   formatRpcError,
+  formatSandboxLogEntry,
+  isRecord,
   McpSandboxRpc,
   parseActionResult,
   parseListInput,
   type McpSandboxStatusPayload,
   type McpServerStatusItem,
+  type ServerLogsPayload,
 } from "./rpc.js";
 
 function showToast(
@@ -205,6 +208,16 @@ export default defineTuiPlugin({
             value: "view-json",
             description: server.profilePath ?? "",
           },
+          {
+            title: "View sandbox logs (allowed / blocked)",
+            value: "view-logs",
+            description: "Inspect recent sandboxed allow/block history for this server",
+          },
+          {
+            title: "Clear sandbox logs",
+            value: "clear-logs",
+            description: "Delete stored sandbox log files for this server",
+          },
         ],
       });
 
@@ -237,6 +250,26 @@ export default defineTuiPlugin({
           title: `srt settings: ${server.name}`,
           message: JSON.stringify(toSrtSettingsJson(server.config), null, 2),
         });
+        return;
+      }
+
+      if (action === "view-logs") {
+        const raw = await rpc.getServerLogs({ name: server.name, filter: "all", limit: 100 });
+        const logs = isRecord(raw) ? (raw as unknown as ServerLogsPayload) : undefined;
+        const lines =
+          logs && logs.entries.length > 0
+            ? logs.entries.map(formatSandboxLogEntry)
+            : ["No sandbox events recorded yet."];
+        await context.ui.dialog.alert({
+          title: `Logs: ${server.name} (${logs?.allowedCount ?? 0} allowed, ${logs?.blockedCount ?? 0} blocked)`,
+          message: lines.join("\n"),
+        });
+        return;
+      }
+
+      if (action === "clear-logs") {
+        const res = parseActionResult(await rpc.clearServerLogs({ name: server.name }));
+        showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
       }
     }
 
@@ -447,6 +480,7 @@ export default defineTuiPlugin({
               const lines = [
                 `srt runtime: ${status.srtAvailable ? `${status.srtSource} (${status.srtCommand.join(" ")})` : "unavailable"}`,
                 `Config: ${status.configPath}`,
+                ...(status.configError ? [`Config error: ${status.configError}`] : []),
                 `Local servers: ${status.sandboxedCount}/${status.localCount} sandboxed`,
                 `Remote servers: ${status.remoteCount} (cannot be sandboxed)`,
                 "",

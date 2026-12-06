@@ -1,5 +1,16 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -8,15 +19,29 @@ import {
   cloneProfile,
   createDefaultTemplate,
   getConfigPaths,
+  getMandatoryProtectedWritePaths,
   getPresetById,
+  isSafeObjectKey,
   loadMcpSandboxConfig,
+  loadMcpSandboxConfigDetailed,
   normalizeProfile,
   profilesEqual,
+  sanitizeDomainPattern,
   saveMcpSandboxConfig,
   stripJsonComments,
   toSrtSettingsJson,
   type PresetId,
 } from "../src/config.js";
+import {
+  classifySandboxLogLine,
+  clearServerLogs,
+  createBoundedLogWriter,
+  formatSandboxLogEntry,
+  getServerLogPath,
+  MAX_LOG_MESSAGE_CHARS,
+  readServerLogs,
+  sanitizeLogMessage,
+} from "../src/logs.js";
 import { createMcpSandboxPlugin } from "../src/plugin.js";
 import {
   formatListInput,
@@ -27,6 +52,7 @@ import {
   type McpSandboxStatusPayload,
 } from "../src/rpc.js";
 import {
+  findExecutableInPath,
   isWrappedWithSrt,
   resolveSrtRunner,
   sanitizeServerFileName,
@@ -83,16 +109,16 @@ describe("config helpers", () => {
     const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: dir });
 
     // Missing file
-    assert.deepEqual(loadMcpSandboxConfig(paths.configPath).servers, {});
+    assert.deepEqual({ ...loadMcpSandboxConfig(paths.configPath).servers }, {});
 
     // Malformed JSON
     mkdirSync(paths.configDir, { recursive: true });
     writeFileSync(paths.configPath, "{ invalid json", "utf8");
-    assert.deepEqual(loadMcpSandboxConfig(paths.configPath).servers, {});
+    assert.deepEqual({ ...loadMcpSandboxConfig(paths.configPath).servers }, {});
 
     // Non-object JSON
     writeFileSync(paths.configPath, "[]", "utf8");
-    assert.deepEqual(loadMcpSandboxConfig(paths.configPath).servers, {});
+    assert.deepEqual({ ...loadMcpSandboxConfig(paths.configPath).servers }, {});
 
     // Partial/valid JSONC with invalid server entry and srtCommand
     writeFileSync(
@@ -213,6 +239,274 @@ describe("srt helpers", () => {
     assert.equal(isWrappedWithSrt(wrapped, profilePath), true);
     assert.equal(isWrappedWithSrt(original, profilePath), false);
     assert.deepEqual(wrapCommandWithSrt(wrapped, ["srt"], profilePath), wrapped);
+
+    const wrappedWithLog = wrapCommandWithSrt(original, ["srt"], profilePath, {
+      logPath: "/tmp/logs/fs.jsonl",
+      nodeBin: "/usr/bin/node",
+      wrapperPath: "/tmp/dist/mcp-log-wrapper.js",
+    });
+    assert.equal(wrappedWithLog[0], "/usr/bin/node");
+    assert.equal(wrappedWithLog[1], "/tmp/dist/mcp-log-wrapper.js");
+    assert.equal(wrappedWithLog[2], "--log");
+    assert.equal(wrappedWithLog[3], "/tmp/logs/fs.jsonl");
+    assert.equal(isWrappedWithSrt(wrappedWithLog, profilePath), true);
+  });
+});
+
+describe("bounded sandbox logs", () => {
+  it("classifies allowed, blocked, and info lines accurately and formats entries", () => {
+    assert.deepEqual(classifySandboxLogLine("[SandboxDebug] Connection allowed to github.com:443"), {
+      kind: "allowed",
+      message: "Connection allowed to github.com:443",
+    });
+    assert.deepEqual(classifySandboxLogLine("[SandboxDebug] Connection blocked to evil.com:443"), {
+      kind: "blocked",
+      message: "Connection blocked to evil.com:443",
+    });
+    assert.deepEqual(classifySandboxLogLine("Error: EPERM: operation not permitted, open '/etc/shadow'"), {
+      kind: "blocked",
+      message: "Error: EPERM: operation not permitted, open '/etc/shadow'",
+    });
+    assert.deepEqual(classifySandboxLogLine("[SandboxDebug] EACCES: Permission denied"), {
+      kind: "blocked",
+      message: "EACCES: Permission denied",
+    });
+    // Generic non-sandbox Permission denied without sandbox context is not misclassified
+    assert.equal(classifySandboxLogLine("API returned 403 Permission denied"), undefined);
+    assert.deepEqual(classifySandboxLogLine("[SandboxDebug] Initializing sandbox..."), {
+      kind: "info",
+      message: "Initializing sandbox...",
+    });
+    assert.equal(classifySandboxLogLine("[SandboxDebug]   "), undefined);
+    assert.equal(classifySandboxLogLine("normal stdout-like stderr chatter"), undefined);
+    assert.equal(classifySandboxLogLine("   "), undefined);
+
+    const formattedBlocked = formatSandboxLogEntry({ ts: 0, kind: "blocked", message: "bad" });
+    const formattedAllowed = formatSandboxLogEntry({ ts: 0, kind: "allowed", message: "ok" });
+    const formattedInfo = formatSandboxLogEntry({ ts: 0, kind: "info", message: "init" });
+    assert.ok(formattedBlocked.includes("[BLOCKED] bad"));
+    assert.ok(formattedAllowed.includes("[ALLOWED] ok"));
+    assert.ok(formattedInfo.includes("[INFO] init"));
+  });
+
+  it("writes and rotates asynchronously with createBoundedLogWriter and handles mcp-log-wrapper subprocess", async () => {
+    const logsDir = makeTempDir("mcp-sandbox-wrapper-");
+    const logPath = getServerLogPath(logsDir, "wrapped-server");
+    mkdirSync(logsDir, { recursive: true });
+
+    const writer = createBoundedLogWriter(logPath, 180);
+    for (let i = 0; i < 6; i++) {
+      writer.write({ ts: 100 + i, kind: "allowed", message: `async-${i}-${"y".repeat(30)}` });
+    }
+    await writer.flush();
+    assert.equal(existsSync(logPath), true);
+    assert.equal(existsSync(`${logPath}.1`), true);
+    clearServerLogs(logsDir, "wrapped-server");
+
+    writeFileSync(logPath, "not-valid-json\n{\"ts\":1,\"kind\":\"info\",\"message\":\"ok\"}\n", "utf8");
+    const parsed = readServerLogs(logsDir, "wrapped-server");
+    assert.equal(parsed.entries.length, 1);
+    assert.equal(parsed.entries[0]?.message, "ok");
+
+    const wrapperJs = join(process.cwd(), ".test-build", "src", "mcp-log-wrapper.js");
+    const run = spawnSync(
+      process.execPath,
+      [
+        wrapperJs,
+        "--log",
+        logPath,
+        "--",
+        process.execPath,
+        "-e",
+        "console.error('[SandboxDebug] Connection allowed to github.com:443'); console.error('[SandboxDebug] Connection blocked to evil.com:443');",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 0);
+
+    const after = readServerLogs(logsDir, "wrapped-server");
+    assert.equal(after.allowedCount, 1); // Only Connection allowed (startup is info)
+    assert.equal(after.blockedCount, 1);
+
+    // Non-graceful signal exit is not masked as 0
+    const sigRun = spawnSync(
+      process.execPath,
+      [
+        wrapperJs,
+        "--log",
+        logPath,
+        "--",
+        process.execPath,
+        "-e",
+        "process.kill(process.pid, 'SIGKILL')",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(sigRun.status, 1);
+
+    // Missing -- argument exits non-zero cleanly
+    const badRun = spawnSync(process.execPath, [wrapperJs, "--log", logPath], { encoding: "utf8" });
+    assert.equal(badRun.status, 1);
+  });
+
+  it("hardens config against prototype pollution, invalid domains, control chars, and injects mandatory denyWrite", () => {
+    assert.equal(isSafeObjectKey("filesystem"), true);
+    assert.equal(isSafeObjectKey("__proto__"), false);
+    assert.equal(isSafeObjectKey("constructor"), false);
+    assert.equal(isSafeObjectKey("prototype"), false);
+    assert.equal(isSafeObjectKey("bad\nkey"), false);
+
+    assert.equal(sanitizeDomainPattern("*.GitHub.com."), "*.github.com");
+    assert.equal(sanitizeDomainPattern("localhost"), "localhost");
+    assert.equal(sanitizeDomainPattern("*"), undefined);
+    assert.equal(sanitizeDomainPattern("https://evil.com"), undefined);
+    assert.equal(sanitizeDomainPattern("evil.com/path"), undefined);
+    assert.equal(sanitizeDomainPattern("evil.com\n"), undefined);
+
+    const dir = makeTempDir("mcp-sandbox-sec-");
+    const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: dir });
+    mkdirSync(paths.configDir, { recursive: true });
+    writeFileSync(
+      paths.configPath,
+      JSON.stringify({
+        srtCommand: ["srt", "bad\ncmd"],
+        template: {
+          network: {
+            allowedDomains: ["*", "https://bad.com", "good.example.com"],
+            deniedDomains: ["bad\x00.com"],
+          },
+          filesystem: {
+            allowRead: [".", "/bad\npath"],
+            denyRead: ["~/.ssh"],
+            allowWrite: ["/tmp"],
+            denyWrite: [".env"],
+          },
+        },
+        servers: {
+          __proto__: { enabled: true },
+          constructor: { enabled: true },
+          valid: { enabled: true },
+        },
+      }),
+      "utf8",
+    );
+
+    const detailed = loadMcpSandboxConfigDetailed(paths.configPath);
+    assert.equal(detailed.parseError, undefined);
+    assert.deepEqual(detailed.config.srtCommand, ["srt"]);
+    assert.deepEqual(detailed.config.template.network.allowedDomains, ["good.example.com"]);
+    assert.deepEqual(detailed.config.template.filesystem.allowRead, ["."]);
+    assert.equal(Object.prototype.hasOwnProperty.call(detailed.config.servers, "__proto__"), false);
+    assert.equal(Object.prototype.hasOwnProperty.call(detailed.config.servers, "constructor"), false);
+    assert.equal(detailed.config.servers.valid?.enabled, true);
+
+    const mandatory = getMandatoryProtectedWritePaths(paths);
+    const profilePath = writeServerProfileFile(
+      paths.profilesDir,
+      "valid",
+      detailed.config.template,
+      mandatory,
+    );
+    const profileJson = JSON.parse(readFileSync(profilePath, "utf8"));
+    assert.ok(profileJson.filesystem.denyWrite.includes(paths.configPath));
+    assert.ok(profileJson.filesystem.denyWrite.includes(paths.profilesDir));
+    assert.ok(profileJson.filesystem.denyWrite.includes(paths.logsDir));
+    if (process.platform !== "win32") {
+      assert.equal(statSync(profilePath).mode & 0o777, 0o600);
+    }
+  });
+
+  it("ignores directories and non-executable files in PATH", () => {
+    const binDir = makeTempDir("mcp-sandbox-path-");
+    mkdirSync(join(binDir, "srt"));
+    const nonExec = join(binDir, "node");
+    writeFileSync(nonExec, "#!/bin/sh\n", "utf8");
+    chmodSync(nonExec, 0o644);
+    assert.equal(findExecutableInPath("srt", { PATH: binDir }), undefined);
+    if (process.platform !== "win32") {
+      assert.equal(findExecutableInPath("node", { PATH: binDir }), undefined);
+    }
+  });
+
+  it("sanitizes log injection, bounds pending writes, guards symlinks, and hides secret CLI args", async () => {
+    const dirtyMsg = "\x1b[31mRED\x1b[0m\nnewline\x07bell";
+    assert.equal(sanitizeLogMessage(dirtyMsg), "RED newline bell");
+    assert.equal(sanitizeLogMessage("a".repeat(MAX_LOG_MESSAGE_CHARS + 50)).length, MAX_LOG_MESSAGE_CHARS);
+
+    const logsDir = makeTempDir("mcp-sandbox-sec-logs-");
+    const logPath = getServerLogPath(logsDir, "flood");
+    const writer = createBoundedLogWriter(logPath, 64 * 1024, 2);
+    for (let i = 0; i < 20; i++) {
+      writer.write({ ts: 1000 + i, kind: "info", message: `msg-${i}` });
+    }
+    await writer.flush();
+    const res = readServerLogs(logsDir, "flood");
+    assert.ok(res.entries.length <= 2);
+
+    // Symlink guard on write and read
+    const targetFile = join(logsDir, "outside.txt");
+    writeFileSync(targetFile, "untouched", "utf8");
+    const symLogPath = getServerLogPath(logsDir, "sym");
+    symlinkSync(targetFile, symLogPath);
+    const symWriter = createBoundedLogWriter(symLogPath, 4096);
+    symWriter.write({ ts: 1, kind: "blocked", message: "should not overwrite target" });
+    await symWriter.flush();
+    assert.equal(readFileSync(targetFile, "utf8"), "untouched");
+    assert.deepEqual(readServerLogs(logsDir, "sym").entries, []);
+
+    // Wrapper logs server --name rather than secret CLI args
+    const wrapperJs = join(process.cwd(), ".test-build", "src", "mcp-log-wrapper.js");
+    const secLogPath = getServerLogPath(logsDir, "secret-srv");
+    const run = spawnSync(
+      process.execPath,
+      [
+        wrapperJs,
+        "--log",
+        secLogPath,
+        "--name",
+        "github-local",
+        "--",
+        process.execPath,
+        "-e",
+        "/* --api-key SECRET_TOKEN_123 */",
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 0);
+    const rawLog = readFileSync(secLogPath, "utf8");
+    assert.ok(rawLog.includes("github-local"));
+    assert.equal(rawLog.includes("SECRET_TOKEN_123"), false);
+  });
+
+  it("rotates log files when maxBytes is exceeded and supports filtering and clearing", async () => {
+    const logsDir = makeTempDir("mcp-sandbox-logs-");
+    const logPath = getServerLogPath(logsDir, "filesystem");
+
+    const writer = createBoundedLogWriter(logPath, 220);
+    for (let i = 0; i < 10; i++) {
+      writer.write({
+        ts: 1000 + i,
+        kind: i % 2 === 0 ? "allowed" : "blocked",
+        message: `event-${i}-${"x".repeat(40)}`,
+      });
+    }
+    await writer.flush();
+
+    assert.equal(existsSync(logPath), true);
+    assert.equal(existsSync(`${logPath}.1`), true);
+
+    const all = readServerLogs(logsDir, "filesystem", { filter: "all", limit: 50 });
+    assert.ok(all.entries.length > 0);
+    assert.ok(all.allowedCount > 0);
+    assert.ok(all.blockedCount > 0);
+    assert.ok(all.sizeBytes > 0);
+
+    const blockedOnly = readServerLogs(logsDir, "filesystem", { filter: "blocked", limit: 50 });
+    assert.ok(blockedOnly.entries.every((e) => e.kind === "blocked"));
+
+    clearServerLogs(logsDir, "filesystem");
+    assert.equal(existsSync(logPath), false);
+    assert.equal(existsSync(`${logPath}.1`), false);
   });
 });
 
@@ -278,10 +572,16 @@ describe("createMcpSandboxPlugin", () => {
       mcp: {
         list: async () => {
           if (options.listThrows) throw new Error("mcp list failed");
-          return Object.keys(initialServers).map((name) => ({
-            name,
-            status: name === "disabledLocal" ? { status: "failed", error: "disabled" } : { status: "connected" },
-          }));
+          return {
+            location: { directory: "/tmp" },
+            data: Object.keys(initialServers).map((name) => ({
+              name,
+              status:
+                name === "disabledLocal"
+                  ? { status: "failed", error: "disabled" }
+                  : { status: "connected" },
+            })),
+          };
         },
         transform: async (cb: (editor: any) => void) => {
           transformCallback = cb;
@@ -353,6 +653,8 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal(initialStatus.localCount, 3);
     assert.equal(initialStatus.remoteCount, 1);
     assert.equal(initialStatus.sandboxedCount, 0);
+    assert.equal(initialStatus.servers.find((s) => s.name === "filesystem")?.runtimeStatus, "connected");
+    assert.equal(initialStatus.servers.find((s) => s.name === "disabledLocal")?.runtimeStatus, "failed");
 
     // One-click enable all local servers (remote must be skipped)
     const enableAllRes = await handlers.enableAllLocal!({}, {});
@@ -360,10 +662,17 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal(enableAllRes.status.sandboxedCount, 3);
     assert.equal(harness.getReloadCount(), 1);
 
+    const profilePathFor = (cmd: readonly string[]) => {
+      const idx = cmd.indexOf("--settings");
+      assert.notEqual(idx, -1);
+      return cmd[idx + 1]!;
+    };
+
     // Transformed MCP configs: enabled local wrapped, disabledLocal untouched, remote untouched
     const transformed = harness.runTransform();
-    assert.equal(transformed.filesystem.command[0], "srt");
-    assert.equal(transformed.git.command[0], "srt");
+    assert.ok(transformed.filesystem.command.includes("--log"));
+    assert.ok(transformed.filesystem.command.includes("srt"));
+    assert.ok(transformed.git.command.includes("srt"));
     assert.deepEqual(transformed.disabledLocal.command, ["node", "disabled.js"]);
     assert.deepEqual(transformed.linear, {
       type: "remote",
@@ -378,13 +687,29 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal(toggleOn.ok, true);
     assert.equal(toggleOn.status.sandboxedCount, 3);
 
-    // Validation errors for missing/remote names
+    // Validation errors for missing/unknown/remote names
     assert.equal((await handlers.toggleServer!({}, {})).ok, false);
+    assert.equal((await handlers.toggleServer!({ name: "nonexistent" }, {})).ok, false);
     assert.equal((await handlers.toggleServer!({ name: "linear", enabled: true }, {})).ok, false);
     assert.equal((await handlers.applyTemplateToServer!({}, {})).ok, false);
+    assert.equal((await handlers.applyTemplateToServer!({ name: "nonexistent" }, {})).ok, false);
     assert.equal((await handlers.applyTemplateToServer!({ name: "linear" }, {})).ok, false);
     assert.equal((await handlers.updateServerConfig!({}, {})).ok, false);
+    assert.equal((await handlers.updateServerConfig!({ name: "nonexistent", config: {} }, {})).ok, false);
     assert.equal((await handlers.updateServerConfig!({ name: "linear", config: {} }, {})).ok, false);
+
+    // Concurrent RPC mutations are serialized without losing either update
+    await Promise.all([
+      handlers.toggleServer!({ name: "filesystem", enabled: false }, {}),
+      handlers.toggleServer!({ name: "git", enabled: true }, {}),
+    ]);
+    const afterConcurrent = (await handlers.status!({}, {})) as McpSandboxStatusPayload;
+    assert.equal(
+      afterConcurrent.servers.find((s) => s.name === "filesystem")?.sandboxEnabled,
+      false,
+    );
+    assert.equal(afterConcurrent.servers.find((s) => s.name === "git")?.sandboxEnabled, true);
+    await handlers.toggleServer!({ name: "filesystem", enabled: true }, {});
 
     // Individual server customization differs from other servers and template
     const customConfig = createDefaultTemplate();
@@ -393,8 +718,8 @@ describe("createMcpSandboxPlugin", () => {
     await handlers.updateServerConfig!({ name: "git", config: customConfig }, {});
 
     const afterCustom = harness.runTransform();
-    const gitProfileJson = JSON.parse(readFileSync(afterCustom.git.command[2], "utf8"));
-    const fsProfileJson = JSON.parse(readFileSync(afterCustom.filesystem.command[2], "utf8"));
+    const gitProfileJson = JSON.parse(readFileSync(profilePathFor(afterCustom.git.command), "utf8"));
+    const fsProfileJson = JSON.parse(readFileSync(profilePathFor(afterCustom.filesystem.command), "utf8"));
     assert.deepEqual(gitProfileJson.network.allowedDomains, ["api.github.com"]);
     assert.deepEqual(fsProfileJson.network.allowedDomains, []);
 
@@ -406,7 +731,9 @@ describe("createMcpSandboxPlugin", () => {
 
     await handlers.applyTemplateToServer!({ name: "filesystem" }, {});
     const afterTemplateOne = harness.runTransform();
-    const fsProfileJson2 = JSON.parse(readFileSync(afterTemplateOne.filesystem.command[2], "utf8"));
+    const fsProfileJson2 = JSON.parse(
+      readFileSync(profilePathFor(afterTemplateOne.filesystem.command), "utf8"),
+    );
     assert.ok(fsProfileJson2.network.allowedDomains.includes("registry.npmjs.org"));
 
     // Update template and apply to all local servers
@@ -417,12 +744,36 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal(applyAllRes.ok, true);
 
     const afterApplyAll = harness.runTransform();
-    const gitProfileJson2 = JSON.parse(readFileSync(afterApplyAll.git.command[2], "utf8"));
+    const gitProfileJson2 = JSON.parse(readFileSync(profilePathFor(afterApplyAll.git.command), "utf8"));
     assert.deepEqual(gitProfileJson2.network.allowedDomains, ["example.org"]);
+
+    // ensureConfigFile creates mcp-sandbox.json when missing
+    const freshConfigDir = makeTempDir("mcp-sandbox-ensure-");
+    const freshHarness = setupMockContext({ filesystem: { type: "local", command: ["npx", "fs"] } });
+    const freshPlugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: freshConfigDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+    });
+    const freshCleanup = await freshPlugin.setup(freshHarness.mockCtx);
+    const ensured = await freshHarness.getHandlers().ensureConfigFile!({}, {});
+    assert.equal(ensured.ok, true);
+    assert.equal(existsSync(ensured.path), true);
+    if (typeof freshCleanup === "function") await freshCleanup();
 
     // Reload MCPs explicitly
     const reloadRes = await handlers.reloadMcps!({}, {});
     assert.equal(reloadRes.ok, true);
+
+    // Server logs RPC (getServerLogs & clearServerLogs) rejects missing/unknown/remote
+    assert.equal((await handlers.getServerLogs!({}, {})).ok, false);
+    assert.equal((await handlers.getServerLogs!({ name: "nonexistent" }, {})).ok, false);
+    assert.equal((await handlers.getServerLogs!({ name: "linear" }, {})).ok, false);
+    const fsLogs = await handlers.getServerLogs!({ name: "filesystem", filter: "allowed", limit: 50 }, {});
+    assert.equal(fsLogs.ok, true);
+    assert.equal((await handlers.clearServerLogs!({}, {})).ok, false);
+    assert.equal((await handlers.clearServerLogs!({ name: "nonexistent" }, {})).ok, false);
+    assert.equal((await handlers.clearServerLogs!({ name: "linear" }, {})).ok, false);
+    assert.equal((await handlers.clearServerLogs!({ name: "filesystem" }, {})).ok, true);
 
     // Disable all local servers
     const disableAllRes = await handlers.disableAllLocal!({}, {});
@@ -462,10 +813,74 @@ describe("createMcpSandboxPlugin", () => {
     const enableAll = await handlers.enableAllLocal!({}, {});
     assert.equal(enableAll.ok, false);
 
-    // Even if server config has enabled: true, transform does not wrap when runner is unavailable
+    // Fail-closed: when runner is unavailable and server has enabled: true, transform disables it
     await handlers.toggleServer!({ name: "filesystem", enabled: true }, {});
     const transformed = harness.runTransform();
     assert.deepEqual(transformed.filesystem.command, ["npx", "fs"]);
+    assert.equal(transformed.filesystem.disabled, true);
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("fails closed on malformed config at startup and refuses to overwrite corrupted config", async () => {
+    const configDir = makeTempDir("mcp-sandbox-corrupt-");
+    const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: configDir });
+    mkdirSync(paths.configDir, { recursive: true });
+    writeFileSync(paths.configPath, "{ broken json", "utf8");
+
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+      linear: { type: "remote", url: "https://mcp.linear.app/sse" },
+    });
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+
+    const transformed = harness.runTransform();
+    assert.equal(transformed.filesystem.disabled, true);
+    assert.equal(transformed.linear.disabled, undefined);
+
+    const status = (await handlers.status!({}, {})) as McpSandboxStatusPayload;
+    assert.ok(status.configError);
+
+    // Mutating RPCs refuse to overwrite corrupted mcp-sandbox.json
+    assert.equal((await handlers.enableAllLocal!({}, {})).ok, false);
+    assert.equal((await handlers.updateTemplate!({ template: createDefaultTemplate() }, {})).ok, false);
+    assert.equal((await handlers.ensureConfigFile!({}, {})).ok, false);
+    assert.equal(readFileSync(paths.configPath, "utf8"), "{ broken json");
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("keeps enforcing lastGoodConfig when mcp-sandbox.json becomes corrupted mid-session", async () => {
+    const configDir = makeTempDir("mcp-sandbox-lastgood-");
+    const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: configDir });
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    });
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+    await handlers.enableAllLocal!({}, {});
+
+    // Corrupt config file after good load
+    writeFileSync(paths.configPath, "{ corrupted", "utf8");
+    const transformed = harness.runTransform();
+    assert.ok(transformed.filesystem.command.includes("srt"));
+    assert.notEqual(transformed.filesystem.disabled, true);
+
+    assert.equal((await handlers.disableAllLocal!({}, {})).ok, false);
+    assert.equal(readFileSync(paths.configPath, "utf8"), "{ corrupted");
 
     if (typeof cleanup === "function") await cleanup();
   });

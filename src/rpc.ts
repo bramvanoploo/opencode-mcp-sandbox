@@ -1,7 +1,23 @@
 import { Rpc } from "@opencode/plugin/rpc";
 import type { PresetId, SrtProfileConfig } from "./config.js";
+import {
+  formatSandboxLogEntry,
+  type SandboxLogEntry,
+  type SandboxLogFilter,
+  type SandboxLogKind,
+} from "./logs.js";
 
-export type { PresetId, SrtProfileConfig };
+export { formatSandboxLogEntry };
+export type { PresetId, SandboxLogEntry, SandboxLogFilter, SandboxLogKind, SrtProfileConfig };
+
+export interface ServerLogsPayload {
+  ok: boolean;
+  logPath: string;
+  sizeBytes: number;
+  allowedCount: number;
+  blockedCount: number;
+  entries: SandboxLogEntry[];
+}
 
 export interface McpServerStatusItem {
   name: string;
@@ -25,6 +41,7 @@ export interface McpSandboxStatusPayload {
   srtCommand: string[];
   configPath: string;
   profilesDir: string;
+  configError?: string;
   template: SrtProfileConfig;
   servers: McpServerStatusItem[];
   localCount: number;
@@ -109,6 +126,7 @@ const STATUS_PAYLOAD_SCHEMA = {
     srtCommand: { type: "array", items: { type: "string" } },
     configPath: { type: "string" },
     profilesDir: { type: "string" },
+    configError: { type: "string" },
     template: SRT_PROFILE_SCHEMA,
     servers: { type: "array", items: SERVER_STATUS_ITEM_SCHEMA },
     localCount: { type: "number" },
@@ -228,6 +246,74 @@ export const McpSandboxRpc = Rpc.define({
     reloadMcps: {
       input: { type: "object", additionalProperties: false },
       output: ACTION_RESULT_SCHEMA,
+    },
+    getServerLogs: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          filter: { type: "string", enum: ["all", "allowed", "blocked", "info"] },
+          limit: { type: "number" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          logPath: { type: "string" },
+          sizeBytes: { type: "number" },
+          allowedCount: { type: "number" },
+          blockedCount: { type: "number" },
+          entries: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                ts: { type: "number" },
+                kind: { type: "string", enum: ["allowed", "blocked", "info"] },
+                message: { type: "string" },
+              },
+              required: ["ts", "kind", "message"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["ok", "logPath", "sizeBytes", "allowedCount", "blockedCount", "entries"],
+        additionalProperties: false,
+      },
+    },
+    clearServerLogs: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          message: { type: "string" },
+        },
+        required: ["ok", "message"],
+        additionalProperties: false,
+      },
+    },
+    ensureConfigFile: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          path: { type: "string" },
+        },
+        required: ["ok", "path"],
+        additionalProperties: false,
+      },
     },
   },
   events: {

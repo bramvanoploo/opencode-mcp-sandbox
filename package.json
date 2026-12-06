@@ -1,6 +1,6 @@
 {
   "name": "@bramvanoploo/opencode-mcp-sandbox",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "description": "One-click Anthropic Sandbox Runtime (srt) sandboxing for local MCP servers in OpenCode Desktop and TUI",
   "homepage": "https://github.com/bramvanoploo/opencode-mcp-sandbox#readme",
   "repository": {

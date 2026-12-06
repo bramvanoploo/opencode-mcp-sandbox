@@ -91,6 +91,24 @@ describe("tui plugin", () => {
         rpcCalls.push({ method: "applyPresetToTemplate", input });
         return { ok: true, message: "Loaded preset", status: currentStatus };
       },
+      getServerLogs: async (input: unknown) => {
+        rpcCalls.push({ method: "getServerLogs", input });
+        return {
+          ok: true,
+          logPath: "/tmp/logs/filesystem.jsonl",
+          sizeBytes: 120,
+          allowedCount: 1,
+          blockedCount: 1,
+          entries: [
+            { ts: Date.now(), kind: "blocked", message: "Connection blocked to evil.com:443" },
+            { ts: Date.now(), kind: "allowed", message: "Sandbox active (srt)" },
+          ],
+        };
+      },
+      clearServerLogs: async (input: unknown) => {
+        rpcCalls.push({ method: "clearServerLogs", input });
+        return { ok: true, message: "Cleared sandbox logs" };
+      },
     };
 
     const mockContext: any = {
@@ -160,12 +178,16 @@ describe("tui plugin", () => {
     await commands.get("mcp-sandbox.manage")!.run();
     assert.ok(rpcCalls.some((c) => c.method === "updateServerConfig"));
 
-    // Manage -> local server -> toggle, apply-template, view-json
+    // Manage -> local server -> toggle, apply-template, view-json, view-logs, clear-logs
     selectQueue.push("server:filesystem", "toggle");
     await commands.get("mcp-sandbox.manage")!.run();
     selectQueue.push("server:filesystem", "apply-template");
     await commands.get("mcp-sandbox.manage")!.run();
     selectQueue.push("server:filesystem", "view-json");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("server:filesystem", "view-logs");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("server:filesystem", "clear-logs");
     await commands.get("mcp-sandbox.manage")!.run();
 
     // Manage -> bulk actions + edit template flow
