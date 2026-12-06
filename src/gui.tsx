@@ -5,6 +5,7 @@ import {
   cloneProfile,
   createDefaultTemplate,
   PRESETS,
+  profilesEqual,
   toSrtSettingsJson,
   type PresetId,
   type SrtProfileConfig,
@@ -17,7 +18,6 @@ import {
   parseActionResult,
   parseListInput,
   type McpSandboxStatusPayload,
-  type McpServerStatusItem,
 } from "./rpc.js";
 
 const DEFAULT_STATUS: McpSandboxStatusPayload = {
@@ -38,6 +38,14 @@ export default Plugin.define({
     const [status, setStatus] = createSignal<McpSandboxStatusPayload>(DEFAULT_STATUS);
     const [busy, setBusy] = createSignal(false);
     const [templateDraft, setTemplateDraft] = createSignal<SrtProfileConfig>(createDefaultTemplate());
+    const [templateExpanded, setTemplateExpanded] = createSignal(false);
+    const [remoteExpanded, setRemoteExpanded] = createSignal(false);
+    const [expandedServers, setExpandedServers] = createSignal<Record<string, boolean>>({});
+    const [serverDrafts, setServerDrafts] = createSignal<Record<string, SrtProfileConfig>>({});
+    const [serverJsonVisible, setServerJsonVisible] = createSignal<Record<string, boolean>>({});
+
+    const localServers = () => status().servers.filter((s) => s.sandboxable);
+    const remoteServers = () => status().servers.filter((s) => !s.sandboxable);
 
     const rpcOptions = () => {
       const directory = ctx.sessions.current()?.directory;
@@ -59,6 +67,13 @@ export default Plugin.define({
       const typed = next as unknown as McpSandboxStatusPayload;
       setStatus(typed);
       setTemplateDraft(cloneProfile(typed.template));
+      const nextDrafts: Record<string, SrtProfileConfig> = {};
+      for (const srv of typed.servers) {
+        if (srv.sandboxable) {
+          nextDrafts[srv.name] = cloneProfile(srv.config);
+        }
+      }
+      setServerDrafts(nextDrafts);
     };
 
     const refreshStatus = async (notifyOnError = false) => {
@@ -275,61 +290,28 @@ export default Plugin.define({
       );
     };
 
-    const openServerConfigDialog = (server: McpServerStatusItem) => {
-      const [draft, setDraft] = createSignal<SrtProfileConfig>(cloneProfile(server.config));
-      const [showJson, setShowJson] = createSignal(false);
+    const openConfigFile = async () => {
+      const path = status().configPath;
+      if (!path) return;
+      try {
+        if (ctx.desktop) {
+          await ctx.desktop.launch(path);
+          return;
+        }
+        await ctx.system.copy(path);
+        showToast("default", `Copied config path: ${path}`);
+      } catch (error) {
+        showToast("error", `Could not open ${path}: ${formatRpcError(error)}`);
+      }
+    };
 
-      ctx.dialogs.open((dialog) => (
-        <ctx.ui.Dialog
-          title={`MCP Sandbox: ${server.name}`}
-          description={server.command ? server.command.join(" ") : undefined}
-          size="large"
-          footer={
-            <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
-              <ctx.ui.Button
-                variant="neutral"
-                disabled={busy()}
-                onClick={() => setDraft(cloneProfile(status().template))}
-              >
-                Load default template
-              </ctx.ui.Button>
-              <ctx.ui.Button
-                variant="neutral"
-                onClick={() => setShowJson((v) => !v)}
-              >
-                {showJson() ? "Hide srt JSON" : "Preview srt JSON"}
-              </ctx.ui.Button>
-              <ctx.ui.Button
-                variant="contrast"
-                disabled={busy()}
-                onClick={() => {
-                  void runAction(`save config for ${server.name}`, () =>
-                    rpc().updateServerConfig({ name: server.name, config: draft() }, rpcOptions()),
-                  );
-                  dialog.close();
-                }}
-              >
-                Save & reload MCP
-              </ctx.ui.Button>
-              <ctx.ui.Button variant="ghost" onClick={() => dialog.close()}>
-                Cancel
-              </ctx.ui.Button>
-            </div>
-          }
-        >
-          <div style={{ display: "flex", "flex-direction": "column", gap: "12px" }}>
-            <ctx.ui.SettingsSection title={`Individual srt rules for ${server.name}`}>
-              <ProfileEditor profile={draft()} onChange={setDraft} />
-            </ctx.ui.SettingsSection>
-            <Show when={showJson()}>
-              <ctx.ui.Code
-                language="json"
-                content={JSON.stringify(toSrtSettingsJson(draft()), null, 2)}
-              />
-            </Show>
-          </div>
-        </ctx.ui.Dialog>
-      ));
+    const toggleServerExpanded = (name: string, fallback: SrtProfileConfig) => {
+      setServerDrafts((prev) => (prev[name] ? prev : { ...prev, [name]: cloneProfile(fallback) }));
+      setExpandedServers((prev) => ({ ...prev, [name]: !prev[name] }));
+    };
+
+    const setServerDraft = (name: string, next: SrtProfileConfig) => {
+      setServerDrafts((prev) => ({ ...prev, [name]: next }));
     };
 
     ctx.add(SettingsPage, {
@@ -371,12 +353,17 @@ export default Plugin.define({
           <ctx.ui.SettingsSection
             title="Overview & Quick Actions"
             footer={
-              <span style={{ "font-size": "12px", opacity: 0.75 }}>
-                {status().srtAvailable
-                  ? `srt runtime: ${status().srtSource} (${status().srtCommand.join(" ")})`
-                  : "srt runtime unavailable — install @carderne/sandbox-runtime or add srt to PATH."}
-                {status().configPath ? ` · Config: ${status().configPath}` : ""}
-              </span>
+              <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                <ctx.ui.Button
+                  variant="neutral"
+                  size="small"
+                  icon="open-file"
+                  disabled={!status().configPath}
+                  onClick={() => void openConfigFile()}
+                >
+                  Open mcp-sandbox.json
+                </ctx.ui.Button>
+              </div>
             }
           >
             <ctx.ui.SettingsRow
@@ -429,124 +416,224 @@ export default Plugin.define({
           <ctx.ui.SettingsSection title="Default Template">
             <ctx.ui.SettingsRow
               id="template"
-              title="Template presets"
-              description="Load a starting preset into the default template, then customize below."
+              title="Template configuration"
+              description={`${templateDraft().network.allowedDomains.length} domain(s) · ${templateDraft().filesystem.allowRead.length} allowRead · ${templateDraft().filesystem.allowWrite.length} allowWrite`}
             >
-              <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
-                <For each={PRESETS}>
-                  {(preset) => (
-                    <ctx.ui.Button
-                      variant="neutral"
-                      size="small"
-                      disabled={busy()}
-                      onClick={() =>
-                        void runAction(`load ${preset.id} preset`, () =>
-                          rpc().applyPresetToTemplate(
-                            { presetId: preset.id as PresetId },
-                            rpcOptions(),
-                          ),
-                        )
-                      }
-                    >
-                      {preset.id}
-                    </ctx.ui.Button>
-                  )}
-                </For>
-              </div>
+              <ctx.ui.Button
+                variant="neutral"
+                size="small"
+                icon={templateExpanded() ? "chevron-down" : "chevron-right"}
+                onClick={() => setTemplateExpanded((prev) => !prev)}
+              >
+                {templateExpanded() ? "Collapse" : "Configure"}
+              </ctx.ui.Button>
             </ctx.ui.SettingsRow>
-            <ProfileEditor profile={templateDraft()} onChange={setTemplateDraft} />
-            <ctx.ui.SettingsRow
-              title="Save template"
-              description="Save changes to the default template (existing customized servers keep their own rules until you apply the template)."
-            >
-              <div style={{ display: "flex", gap: "8px" }}>
-                <ctx.ui.Button
-                  variant="contrast"
-                  disabled={busy()}
-                  onClick={() =>
-                    void runAction("save template", () =>
-                      rpc().updateTemplate({ template: templateDraft() }, rpcOptions()),
-                    )
-                  }
-                >
-                  Save template
-                </ctx.ui.Button>
-              </div>
-            </ctx.ui.SettingsRow>
+            <Show when={templateExpanded()}>
+              <ctx.ui.SettingsRow
+                title="Template presets"
+                description="Load a starting preset into the default template, then customize below."
+              >
+                <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
+                  <For each={PRESETS}>
+                    {(preset) => (
+                      <ctx.ui.Button
+                        variant="neutral"
+                        size="small"
+                        disabled={busy()}
+                        onClick={() =>
+                          void runAction(`load ${preset.id} preset`, () =>
+                            rpc().applyPresetToTemplate(
+                              { presetId: preset.id as PresetId },
+                              rpcOptions(),
+                            ),
+                          )
+                        }
+                      >
+                        {preset.id}
+                      </ctx.ui.Button>
+                    )}
+                  </For>
+                </div>
+              </ctx.ui.SettingsRow>
+              <ProfileEditor profile={templateDraft()} onChange={setTemplateDraft} />
+              <ctx.ui.SettingsRow
+                title="Save template"
+                description="Save changes to the default template (existing customized servers keep their own rules until you apply the template)."
+              >
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <ctx.ui.Button
+                    variant="contrast"
+                    disabled={busy()}
+                    onClick={() =>
+                      void runAction("save template", () =>
+                        rpc().updateTemplate({ template: templateDraft() }, rpcOptions()),
+                      )
+                    }
+                  >
+                    Save template
+                  </ctx.ui.Button>
+                </div>
+              </ctx.ui.SettingsRow>
+            </Show>
           </ctx.ui.SettingsSection>
 
-          <ctx.ui.SettingsSection title="Configured MCP Servers">
+          <ctx.ui.SettingsSection title="Local MCP Servers">
             <Show
-              when={status().servers.length > 0}
+              when={localServers().length > 0}
               fallback={
                 <ctx.ui.SettingsRow
                   id="servers"
-                  title="No MCP servers configured"
-                  description="Add MCP servers in opencode.json to manage their srt sandboxes here."
+                  title="No local MCP servers configured"
+                  description="Add local MCP servers in opencode.json to manage their sandboxes here."
                 />
               }
             >
-              <For each={status().servers}>
-                {(server) => (
-                  <ctx.ui.SettingsRow
-                    id={server === status().servers[0] ? "servers" : undefined}
-                    title={`${server.name} · ${server.type === "local" ? "Local" : "Remote"}`}
-                    description={
-                      server.type === "remote"
-                        ? `Remote (${server.url ?? "HTTP/SSE"}) · ${server.runtimeStatus} · Cannot be sandboxed`
-                        : `${server.command ? server.command.join(" ") : "local command"} · ${server.runtimeStatus}`
-                    }
-                  >
-                    <Show
-                      when={server.sandboxable}
-                      fallback={
-                        <span style={{ "font-size": "12px", opacity: 0.65 }}>
-                          Remote (not sandboxable)
-                        </span>
-                      }
-                    >
-                      <div style={{ display: "flex", gap: "8px", "align-items": "center" }}>
-                        <ctx.ui.Button
-                          variant="neutral"
-                          size="small"
-                          disabled={busy()}
-                          onClick={() =>
-                            void runAction(`apply template to ${server.name}`, () =>
-                              rpc().applyTemplateToServer({ name: server.name }, rpcOptions()),
-                            )
-                          }
-                        >
-                          Apply template
-                        </ctx.ui.Button>
-                        <ctx.ui.Button
-                          variant="neutral"
-                          size="small"
-                          disabled={busy()}
-                          onClick={() => openServerConfigDialog(server)}
-                        >
-                          Customize
-                        </ctx.ui.Button>
-                        <ctx.ui.Switch
-                          label={`Sandbox ${server.name}`}
-                          hideLabel
-                          checked={server.sandboxEnabled}
-                          disabled={busy() || !status().srtAvailable}
-                          onChange={(checked) =>
-                            void runAction(`toggle ${server.name}`, () =>
-                              rpc().toggleServer(
-                                { name: server.name, enabled: checked },
-                                rpcOptions(),
-                              ),
-                            )
-                          }
+              <For each={localServers()}>
+                {(server) => {
+                  const isDefault = () => profilesEqual(server.config, status().template);
+                  const isExpanded = () => expandedServers()[server.name] === true;
+                  const currentDraft = () => serverDrafts()[server.name] ?? server.config;
+                  const showJson = () => serverJsonVisible()[server.name] === true;
+
+                  return (
+                    <>
+                      <ctx.ui.SettingsRow
+                        id={server === localServers()[0] ? "servers" : undefined}
+                        title={`${server.name} · ${isDefault() ? "Default template" : "Modified"}`}
+                        description={`${server.command ? server.command.join(" ") : "local command"} · ${server.runtimeStatus}`}
+                      >
+                        <div style={{ display: "flex", gap: "8px", "align-items": "center" }}>
+                          <ctx.ui.Button
+                            variant="neutral"
+                            size="small"
+                            icon={isExpanded() ? "chevron-down" : "chevron-right"}
+                            disabled={busy()}
+                            onClick={() => toggleServerExpanded(server.name, server.config)}
+                          >
+                            {isExpanded() ? "Collapse" : "Configure"}
+                          </ctx.ui.Button>
+                          <ctx.ui.Button
+                            variant="neutral"
+                            size="small"
+                            disabled={busy() || isDefault()}
+                            onClick={() =>
+                              void runAction(`apply template to ${server.name}`, () =>
+                                rpc().applyTemplateToServer({ name: server.name }, rpcOptions()),
+                              )
+                            }
+                          >
+                            Apply template
+                          </ctx.ui.Button>
+                          <ctx.ui.Switch
+                            label={`Sandbox ${server.name}`}
+                            hideLabel
+                            checked={server.sandboxEnabled}
+                            disabled={busy() || !status().srtAvailable}
+                            onChange={(checked) =>
+                              void runAction(`toggle ${server.name}`, () =>
+                                rpc().toggleServer(
+                                  { name: server.name, enabled: checked },
+                                  rpcOptions(),
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                      </ctx.ui.SettingsRow>
+                      <Show when={isExpanded()}>
+                        <ProfileEditor
+                          profile={currentDraft()}
+                          onChange={(next) => setServerDraft(server.name, next)}
                         />
-                      </div>
-                    </Show>
-                  </ctx.ui.SettingsRow>
-                )}
+                        <ctx.ui.SettingsRow
+                          title={`Actions for ${server.name}`}
+                          description="Save individual rules or reset this server back to the default template."
+                        >
+                          <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
+                            <ctx.ui.Button
+                              variant="neutral"
+                              size="small"
+                              disabled={busy()}
+                              onClick={() => setServerDraft(server.name, cloneProfile(status().template))}
+                            >
+                              Load default template
+                            </ctx.ui.Button>
+                            <ctx.ui.Button
+                              variant="neutral"
+                              size="small"
+                              onClick={() =>
+                                setServerJsonVisible((prev) => ({
+                                  ...prev,
+                                  [server.name]: !prev[server.name],
+                                }))
+                              }
+                            >
+                              {showJson() ? "Hide srt JSON" : "Preview srt JSON"}
+                            </ctx.ui.Button>
+                            <ctx.ui.Button
+                              variant="contrast"
+                              size="small"
+                              disabled={busy()}
+                              onClick={() =>
+                                void runAction(`save config for ${server.name}`, () =>
+                                  rpc().updateServerConfig(
+                                    { name: server.name, config: currentDraft() },
+                                    rpcOptions(),
+                                  ),
+                                )
+                              }
+                            >
+                              Save & reload MCP
+                            </ctx.ui.Button>
+                          </div>
+                        </ctx.ui.SettingsRow>
+                        <Show when={showJson()}>
+                          <div style={{ padding: "8px 16px" }}>
+                            <ctx.ui.Code
+                              language="json"
+                              content={JSON.stringify(toSrtSettingsJson(currentDraft()), null, 2)}
+                            />
+                          </div>
+                        </Show>
+                      </Show>
+                    </>
+                  );
+                }}
               </For>
             </Show>
           </ctx.ui.SettingsSection>
+
+          <Show when={remoteServers().length > 0}>
+            <ctx.ui.SettingsSection title="Remote MCP Servers">
+              <ctx.ui.SettingsRow
+                title={`${remoteServers().length} remote server(s)`}
+                description="Remote MCP servers run over HTTP/SSE and cannot be sandboxed locally."
+              >
+                <ctx.ui.Button
+                  variant="neutral"
+                  size="small"
+                  icon={remoteExpanded() ? "chevron-down" : "chevron-right"}
+                  onClick={() => setRemoteExpanded((prev) => !prev)}
+                >
+                  {remoteExpanded() ? "Hide" : "Show"}
+                </ctx.ui.Button>
+              </ctx.ui.SettingsRow>
+              <Show when={remoteExpanded()}>
+                <For each={remoteServers()}>
+                  {(server) => (
+                    <ctx.ui.SettingsRow
+                      title={server.name}
+                      description={`${server.url ?? "HTTP/SSE"} · ${server.runtimeStatus}`}
+                    >
+                      <span style={{ "font-size": "12px", opacity: 0.65 }}>
+                        Not sandboxable
+                      </span>
+                    </ctx.ui.SettingsRow>
+                  )}
+                </For>
+              </Show>
+            </ctx.ui.SettingsSection>
+          </Show>
         </ctx.ui.SettingsLayout>
       ),
     });

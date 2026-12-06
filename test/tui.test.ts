@@ -135,18 +135,48 @@ describe("tui plugin", () => {
     await commands.get("mcp-sandbox.manage")!.run();
     assert.equal(alerts.length, 2);
 
-    // Manage -> select local server -> customize -> edit allowedDomains + toggle booleans -> save
+    // Manage -> select local server -> customize -> edit all list fields + toggle booleans -> save
     selectQueue.push(
       "server:filesystem",
       "edit",
       "allowedDomains",
+      "deniedDomains",
+      "allowRead",
+      "denyRead",
+      "allowWrite",
+      "denyWrite",
       "allowLocalBinding",
       "allowAllUnixSockets",
       "save",
     );
-    promptQueue.push("github.com, api.github.com");
+    promptQueue.push(
+      "github.com, api.github.com",
+      "evil.com",
+      ".",
+      "~/.ssh",
+      "/tmp",
+      ".env",
+    );
     await commands.get("mcp-sandbox.manage")!.run();
     assert.ok(rpcCalls.some((c) => c.method === "updateServerConfig"));
+
+    // Manage -> local server -> toggle, apply-template, view-json
+    selectQueue.push("server:filesystem", "toggle");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("server:filesystem", "apply-template");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("server:filesystem", "view-json");
+    await commands.get("mcp-sandbox.manage")!.run();
+
+    // Manage -> bulk actions + edit template flow
+    selectQueue.push("__enable_all__");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("__disable_all__");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("__apply_template_all__");
+    await commands.get("mcp-sandbox.manage")!.run();
+    selectQueue.push("__edit_template__", "edit", "save");
+    await commands.get("mcp-sandbox.manage")!.run();
 
     // Edit template -> load preset
     selectQueue.push("preset:workspace");
@@ -156,7 +186,28 @@ describe("tui plugin", () => {
     // Manage -> empty servers -> alert
     currentStatus = makeStatus({ servers: [], localCount: 0, remoteCount: 0 });
     await commands.get("mcp-sandbox.manage")!.run();
-    assert.equal(alerts.length, 3);
-    assert.ok(toasts.length >= 5);
+
+    // Error handling in palette commands when RPC throws
+    mockRpc.enableAllLocal = async () => {
+      throw new Error("rpc boom");
+    };
+    mockRpc.disableAllLocal = async () => {
+      throw new Error("rpc boom");
+    };
+    mockRpc.applyTemplateToAll = async () => {
+      throw new Error("rpc boom");
+    };
+    mockRpc.status = async () => {
+      throw new Error("rpc boom");
+    };
+    await commands.get("mcp-sandbox.enable-all")!.run();
+    await commands.get("mcp-sandbox.disable-all")!.run();
+    await commands.get("mcp-sandbox.apply-template-all")!.run();
+    await commands.get("mcp-sandbox.edit-template")!.run();
+    await commands.get("mcp-sandbox.status")!.run();
+    await commands.get("mcp-sandbox.manage")!.run();
+
+    assert.ok(toasts.some((t) => t.variant === "error"));
+    assert.ok(alerts.length >= 4);
   });
 });

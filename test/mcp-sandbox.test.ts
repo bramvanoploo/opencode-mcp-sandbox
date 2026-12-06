@@ -11,6 +11,7 @@ import {
   getPresetById,
   loadMcpSandboxConfig,
   normalizeProfile,
+  profilesEqual,
   saveMcpSandboxConfig,
   stripJsonComments,
   toSrtSettingsJson,
@@ -133,7 +134,9 @@ describe("config helpers", () => {
     assert.deepEqual(normalizedFromBad, strict);
 
     const cloned = cloneProfile(strict);
+    assert.equal(profilesEqual(strict, cloned), true);
     cloned.network.allowUnixSockets = ["/tmp/sock.sock"];
+    assert.equal(profilesEqual(strict, cloned), false);
     cloned.network.allowAllUnixSockets = true;
     cloned.allowPty = true;
     cloned.enableWeakerNestedSandbox = true;

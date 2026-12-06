@@ -10,6 +10,7 @@ export {
   getPresetById,
   loadMcpSandboxConfig,
   normalizeProfile,
+  profilesEqual,
   saveMcpSandboxConfig,
   toSrtSettingsJson,
 } from "./config.js";

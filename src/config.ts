@@ -133,6 +133,27 @@ export function cloneProfile(profile: SrtProfileConfig): SrtProfileConfig {
   };
 }
 
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((val, idx) => val === b[idx]);
+}
+
+export function profilesEqual(a: SrtProfileConfig, b: SrtProfileConfig): boolean {
+  return (
+    a.allowPty === b.allowPty &&
+    a.enableWeakerNestedSandbox === b.enableWeakerNestedSandbox &&
+    a.network.allowLocalBinding === b.network.allowLocalBinding &&
+    a.network.allowAllUnixSockets === b.network.allowAllUnixSockets &&
+    stringArraysEqual(a.network.allowedDomains, b.network.allowedDomains) &&
+    stringArraysEqual(a.network.deniedDomains, b.network.deniedDomains) &&
+    stringArraysEqual(a.network.allowUnixSockets, b.network.allowUnixSockets) &&
+    stringArraysEqual(a.filesystem.denyRead, b.filesystem.denyRead) &&
+    stringArraysEqual(a.filesystem.allowRead, b.filesystem.allowRead) &&
+    stringArraysEqual(a.filesystem.allowWrite, b.filesystem.allowWrite) &&
+    stringArraysEqual(a.filesystem.denyWrite, b.filesystem.denyWrite)
+  );
+}
+
 export function createDefaultTemplate(): SrtProfileConfig {
   return cloneProfile(PRESETS[0]!.profile);
 }

@@ -113,3 +113,10 @@ Open the Command Palette (`Ctrl+P` or `/`) and search for **MCP Sandbox**:
 npm install
 npm run all
 ```
+
+## Credits
+
+- [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) by Chris Arderne (`@carderne`), forked from Anthropic's [`sandbox-runtime`](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`)
+- [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin) — OpenCode v2 plugin SDK
+- [`solid-js`](https://www.solidjs.com/) — reactive UI for the OpenCode Desktop settings interface
+- [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) — companion OS-level sandboxing plugin for OpenCode file tools and shell commands
