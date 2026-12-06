@@ -311,15 +311,32 @@ export default Plugin.define({
       serverName: string;
       logs: ServerLogsPayload | undefined;
       filter: SandboxLogFilter;
+      query: string;
       onFilterChange: (next: SandboxLogFilter) => void;
+      onQueryChange: (next: string) => void;
       onRefresh: () => void;
       onClear: () => void;
     }) => {
+      const filteredEntries = () => {
+        if (!props.logs) return [];
+        const needle = props.query.trim().toLowerCase();
+        if (!needle) return props.logs.entries;
+        return props.logs.entries.filter(
+          (entry) =>
+            entry.message.toLowerCase().includes(needle) ||
+            entry.kind.toLowerCase().includes(needle),
+        );
+      };
+
       const formattedText = () => {
         if (!props.logs || props.logs.entries.length === 0) {
           return "No sandbox events recorded yet. Enable the sandbox for this server to start logging.";
         }
-        return props.logs.entries.map(formatSandboxLogEntry).join("\n");
+        const entries = filteredEntries();
+        if (entries.length === 0) {
+          return `No log entries match "${props.query.trim()}".`;
+        }
+        return entries.map(formatSandboxLogEntry).join("\n");
       };
 
       return (
@@ -332,7 +349,16 @@ export default Plugin.define({
                 : "Loading sandbox history..."
             }
           >
-            <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap" }}>
+            <div style={{ display: "flex", gap: "6px", "flex-wrap": "wrap", "align-items": "center" }}>
+              <div style={{ "min-width": "170px" }}>
+                <ctx.ui.TextInput
+                  label={`Filter ${props.serverName} logs`}
+                  type="search"
+                  placeholder="Filter by keyword..."
+                  value={props.query}
+                  onInput={props.onQueryChange}
+                />
+              </div>
               <For each={LOG_FILTERS}>
                 {(filterKind) => (
                   <ctx.ui.Button
@@ -361,7 +387,7 @@ export default Plugin.define({
               </ctx.ui.Button>
             </div>
           </ctx.ui.SettingsRow>
-          <div style={{ padding: "8px 16px" }}>
+          <div style={{ padding: "8px 16px", "max-height": "280px", "overflow-y": "auto" }}>
             <ctx.ui.Code language="text" content={formattedText()} />
           </div>
         </>
@@ -376,6 +402,7 @@ export default Plugin.define({
       const [logsExpanded, setLogsExpanded] = createSignal(false);
       const [logs, setLogs] = createSignal<ServerLogsPayload | undefined>(undefined);
       const [logFilter, setLogFilter] = createSignal<SandboxLogFilter>("all");
+      const [logQuery, setLogQuery] = createSignal("");
 
       createEffect(() => {
         const latest = props.server.config;
@@ -384,7 +411,7 @@ export default Plugin.define({
         }
       });
 
-      const isDefault = () => profilesEqual(props.server.config, status().template);
+      const isDefault = () => !dirty() && profilesEqual(props.server.config, status().template);
 
       const loadLogs = async (filter: SandboxLogFilter = logFilter()) => {
         try {
@@ -427,7 +454,10 @@ export default Plugin.define({
                 onClick={() => {
                   const next = !logsExpanded();
                   setLogsExpanded(next);
-                  if (next) void loadLogs();
+                  if (next) {
+                    setExpanded(false);
+                    void loadLogs();
+                  }
                 }}
               >
                 Logs
@@ -437,23 +467,13 @@ export default Plugin.define({
                 size="small"
                 icon={expanded() ? "chevron-down" : "chevron-right"}
                 disabled={busy()}
-                onClick={() => setExpanded((prev) => !prev)}
-              >
-                {expanded() ? "Collapse" : "Configure"}
-              </ctx.ui.Button>
-              <ctx.ui.Button
-                variant="neutral"
-                size="small"
-                disabled={busy() || isDefault()}
                 onClick={() => {
-                  void runAction(`apply template to ${props.server.name}`, () =>
-                    rpc().applyTemplateToServer({ name: props.server.name }, rpcOptions()),
-                  ).then((ok) => {
-                    if (ok) setDirty(false);
-                  });
+                  const next = !expanded();
+                  setExpanded(next);
+                  if (next) setLogsExpanded(false);
                 }}
               >
-                Apply template
+                {expanded() ? "Collapse" : "Configure"}
               </ctx.ui.Button>
               <ctx.ui.Switch
                 label={`Sandbox ${props.server.name}`}
@@ -480,20 +500,9 @@ export default Plugin.define({
             />
             <ctx.ui.SettingsRow
               title={`Actions for ${props.server.name}`}
-              description="Save individual rules or reset this server back to the default template."
+              description="Apply this server's customized rules and reload MCP, or preview the generated srt JSON."
             >
               <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
-                <ctx.ui.Button
-                  variant="neutral"
-                  size="small"
-                  disabled={busy()}
-                  onClick={() => {
-                    setDirty(true);
-                    setDraft(cloneProfile(status().template));
-                  }}
-                >
-                  Load default template
-                </ctx.ui.Button>
                 <ctx.ui.Button
                   variant="neutral"
                   size="small"
@@ -506,7 +515,7 @@ export default Plugin.define({
                   size="small"
                   disabled={busy()}
                   onClick={() => {
-                    void runAction(`save config for ${props.server.name}`, () =>
+                    void runAction(`apply template for ${props.server.name}`, () =>
                       rpc().updateServerConfig(
                         { name: props.server.name, config: draft() },
                         rpcOptions(),
@@ -519,7 +528,7 @@ export default Plugin.define({
                     });
                   }}
                 >
-                  Save & reload MCP
+                  Apply template
                 </ctx.ui.Button>
               </div>
             </ctx.ui.SettingsRow>
@@ -537,10 +546,12 @@ export default Plugin.define({
               serverName={props.server.name}
               logs={logs()}
               filter={logFilter()}
+              query={logQuery()}
               onFilterChange={(next) => {
                 setLogFilter(next);
                 void loadLogs(next);
               }}
+              onQueryChange={setLogQuery}
               onRefresh={() => void loadLogs()}
               onClear={() => void clearLogs()}
             />
