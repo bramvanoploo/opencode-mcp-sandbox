@@ -57,6 +57,7 @@
     "build": "tsc -p tsconfig.build.json && vite build",
     "check": "tsc --noEmit",
     "test": "vite build && tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
+    "test:coverage": "vite build && tsc -p tsconfig.test.json && node --test --experimental-test-coverage --test-coverage-include='.test-build/src/**' .test-build/test/*.test.js",
     "all": "npm run check && npm run build && npm test"
   },
   "dependencies": {

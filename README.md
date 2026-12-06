@@ -1,6 +1,6 @@
 # @bramvanoploo/opencode-mcp-sandbox
 
-One-click [Anthropic Sandbox Runtime (`srt`)](https://github.com/anthropic-experimental/sandbox-runtime) sandboxing for local MCP servers in [OpenCode](https://opencode.ai/) Desktop and TUI (v2 plugin API).
+One-click [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) (`srt` fork with macOS, Linux, and Windows support) sandboxing for local MCP servers in [OpenCode](https://opencode.ai/) Desktop and TUI (v2 plugin API).
 
 Complements [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) by sandboxing **local MCP server processes** spawned by OpenCode, while automatically skipping **remote** MCP servers (`http`/`sse`).
 
@@ -14,13 +14,14 @@ Complements [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/o
   - **Desktop**: **Settings → MCP Sandbox** page + Command Palette actions.
   - **TUI**: Command Palette actions using native interactive dialogs (`select`, `prompt`, `alert`, `toast`).
 - **Non-destructive**: Your `opencode.json` is never modified — sandboxing is applied in memory at runtime via `ctx.mcp.transform`.
-- **Zero-setup `srt` fallback**: Uses `srt` from `PATH` if installed, or falls back to the bundled `@carderne/sandbox-runtime` CLI via `node`.
+- **Cross-platform (`@carderne/sandbox-runtime`)**: Bundles `@carderne/sandbox-runtime` for macOS (`sandbox-exec`), Linux (`bubblewrap`), and Windows (`srt-sandbox` + WFP), with optional `srtCommand` override in `mcp-sandbox.json`.
 
 ## Prerequisites
 
-- **Node.js** (used to run `srt` if not already on `PATH`)
+- **Node.js** (used to run the bundled `@carderne/sandbox-runtime` CLI)
 - On **Linux**: `bubblewrap` (`bwrap`), `socat`, and `ripgrep` (`rg`)
 - On **macOS**: uses built-in `sandbox-exec`
+- On **Windows**: run `npx srt windows-install` once (one UAC prompt) to provision the `srt-sandbox` user account and WFP filters
 
 ## Installation
 

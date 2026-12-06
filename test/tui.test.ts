@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { createDefaultTemplate } from "../src/config.js";
+import type { McpSandboxStatusPayload } from "../src/rpc.js";
+import tuiPlugin from "../src/tui.js";
+
+function makeStatus(overrides: Partial<McpSandboxStatusPayload> = {}): McpSandboxStatusPayload {
+  const template = createDefaultTemplate();
+  return {
+    srtAvailable: true,
+    srtSource: "bundled",
+    srtCommand: ["node", "cli.js"],
+    configPath: "/tmp/mcp-sandbox.json",
+    profilesDir: "/tmp/profiles",
+    template,
+    servers: [
+      {
+        name: "filesystem",
+        type: "local",
+        sandboxable: true,
+        sandboxEnabled: false,
+        hasCustomConfig: false,
+        command: ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."],
+        disabled: false,
+        runtimeStatus: "connected",
+        profilePath: "/tmp/profiles/filesystem.json",
+        config: template,
+      },
+      {
+        name: "linear",
+        type: "remote",
+        sandboxable: false,
+        sandboxEnabled: false,
+        hasCustomConfig: false,
+        url: "https://mcp.linear.app/sse",
+        disabled: false,
+        runtimeStatus: "connected",
+        config: template,
+      },
+    ],
+    localCount: 1,
+    sandboxedCount: 0,
+    remoteCount: 1,
+    ...overrides,
+  };
+}
+
+describe("tui plugin", () => {
+  it("registers palette commands and runs bulk, manage, template, and status flows", async () => {
+    const commands = new Map<string, { run: () => Promise<void> }>();
+    const toasts: Array<{ variant?: string; message: string }> = [];
+    const alerts: Array<{ title: string; message: string }> = [];
+    const rpcCalls: Array<{ method: string; input: unknown }> = [];
+
+    const selectQueue: Array<string | undefined> = [];
+    const promptQueue: Array<string | undefined> = [];
+    let currentStatus = makeStatus();
+
+    const mockRpc = {
+      status: async () => currentStatus,
+      enableAllLocal: async (input: unknown) => {
+        rpcCalls.push({ method: "enableAllLocal", input });
+        return { ok: true, message: "Enabled all", status: currentStatus };
+      },
+      disableAllLocal: async (input: unknown) => {
+        rpcCalls.push({ method: "disableAllLocal", input });
+        return { ok: true, message: "Disabled all", status: currentStatus };
+      },
+      applyTemplateToAll: async (input: unknown) => {
+        rpcCalls.push({ method: "applyTemplateToAll", input });
+        return { ok: true, message: "Applied template to all", status: currentStatus };
+      },
+      toggleServer: async (input: unknown) => {
+        rpcCalls.push({ method: "toggleServer", input });
+        return { ok: true, message: "Toggled", status: currentStatus };
+      },
+      applyTemplateToServer: async (input: unknown) => {
+        rpcCalls.push({ method: "applyTemplateToServer", input });
+        return { ok: true, message: "Applied template", status: currentStatus };
+      },
+      updateServerConfig: async (input: unknown) => {
+        rpcCalls.push({ method: "updateServerConfig", input });
+        return { ok: true, message: "Saved server", status: currentStatus };
+      },
+      updateTemplate: async (input: unknown) => {
+        rpcCalls.push({ method: "updateTemplate", input });
+        return { ok: true, message: "Saved template", status: currentStatus };
+      },
+      applyPresetToTemplate: async (input: unknown) => {
+        rpcCalls.push({ method: "applyPresetToTemplate", input });
+        return { ok: true, message: "Loaded preset", status: currentStatus };
+      },
+    };
+
+    const mockContext: any = {
+      client: {
+        rpc: () => mockRpc,
+      },
+      keymap: {
+        layer: (fn: () => { commands: Array<{ id: string; run: () => Promise<void> }> }) => {
+          for (const cmd of fn().commands) {
+            commands.set(cmd.id, cmd);
+          }
+        },
+      },
+      ui: {
+        toast: {
+          show: (opts: { variant?: string; message: string }) => toasts.push(opts),
+        },
+        dialog: {
+          alert: async (opts: { title: string; message: string }) => {
+            alerts.push(opts);
+          },
+          select: async () => selectQueue.shift(),
+          prompt: async () => promptQueue.shift(),
+        },
+      },
+    };
+
+    await tuiPlugin.setup(mockContext);
+    assert.equal(commands.size, 6);
+
+    // Direct palette commands
+    await commands.get("mcp-sandbox.enable-all")!.run();
+    await commands.get("mcp-sandbox.disable-all")!.run();
+    await commands.get("mcp-sandbox.apply-template-all")!.run();
+    await commands.get("mcp-sandbox.status")!.run();
+    assert.equal(alerts.length, 1);
+    assert.ok(alerts[0]!.message.includes("filesystem [local]"));
+    assert.ok(alerts[0]!.message.includes("linear [remote]"));
+
+    // Manage -> select remote server -> alert
+    selectQueue.push("server:linear");
+    await commands.get("mcp-sandbox.manage")!.run();
+    assert.equal(alerts.length, 2);
+
+    // Manage -> select local server -> customize -> edit allowedDomains + toggle booleans -> save
+    selectQueue.push(
+      "server:filesystem",
+      "edit",
+      "allowedDomains",
+      "allowLocalBinding",
+      "allowAllUnixSockets",
+      "save",
+    );
+    promptQueue.push("github.com, api.github.com");
+    await commands.get("mcp-sandbox.manage")!.run();
+    assert.ok(rpcCalls.some((c) => c.method === "updateServerConfig"));
+
+    // Edit template -> load preset
+    selectQueue.push("preset:workspace");
+    await commands.get("mcp-sandbox.edit-template")!.run();
+    assert.ok(rpcCalls.some((c) => c.method === "applyPresetToTemplate"));
+
+    // Manage -> empty servers -> alert
+    currentStatus = makeStatus({ servers: [], localCount: 0, remoteCount: 0 });
+    await commands.get("mcp-sandbox.manage")!.run();
+    assert.equal(alerts.length, 3);
+    assert.ok(toasts.length >= 5);
+  });
+});

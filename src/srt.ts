@@ -61,24 +61,24 @@ export function resolveSrtRunner(
     };
   }
 
+  const bundledCli = resolveBundledSrtCliPath();
+  if (bundledCli) {
+    // OpenCode runs as a compiled binary where process.execPath is opencode itself,
+    // so we must invoke the bundled @carderne/sandbox-runtime CLI with Node.js.
+    const nodeBin = findExecutableInPath("node", env) ?? "node";
+    return {
+      available: true,
+      source: "bundled",
+      command: [nodeBin, bundledCli],
+    };
+  }
+
   const pathBin = findExecutableInPath("srt", env);
   if (pathBin) {
     return {
       available: true,
       source: "path",
       command: [pathBin],
-    };
-  }
-
-  const bundledCli = resolveBundledSrtCliPath();
-  if (bundledCli) {
-    // OpenCode runs as a compiled binary where process.execPath is opencode itself,
-    // so we must invoke the bundled srt CLI with Node.js rather than process.execPath.
-    const nodeBin = findExecutableInPath("node", env) ?? "node";
-    return {
-      available: true,
-      source: "bundled",
-      command: [nodeBin, bundledCli],
     };
   }
 
