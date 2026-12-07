@@ -1041,6 +1041,21 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal(blockRemote.status.blockedCount, 2);
     await assert.rejects(() => harness.runExecuteBefore("context7_query-docs", {}), /blocked/i);
 
+    const unblockRemote = await handlers.unblockAllRemote!({}, {});
+    assert.equal(unblockRemote.ok, true);
+    assert.equal(unblockRemote.status.blockRemoteByDefault, false);
+    assert.equal(unblockRemote.status.blockedCount, 0);
+
+    const setDefaultRemote = await handlers.setBlockRemoteByDefault!({ block: true }, {});
+    assert.equal(setDefaultRemote.ok, true);
+    assert.equal(setDefaultRemote.status.blockRemoteByDefault, true);
+    // Existing explicitly-unblocked servers remain allowed; blockAllRemote re-blocks all remote servers.
+    await harness.runExecuteBefore("context7_query-docs", {});
+    const reblockRemote = await handlers.blockAllRemote!({}, {});
+    assert.equal(reblockRemote.ok, true);
+    assert.equal(reblockRemote.status.blockedCount, 2);
+    await assert.rejects(() => harness.runExecuteBefore("context7_query-docs", {}), /blocked/i);
+
     const allowContext7 = await handlers.blockServer!({ name: "context7", blocked: false }, {});
     assert.equal(allowContext7.ok, true);
     const afterAllowContext7 = harness.runTransform();
@@ -1067,6 +1082,48 @@ describe("createMcpSandboxPlugin", () => {
     assert.ok(afterUnblockAll.linear);
     assert.ok(afterUnblockAll.context7);
     await harness.runExecuteBefore("linear_list_issues", {});
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("keeps the blocked flag when server entries are rewritten by other mutations", async () => {
+    const configDir = makeTempDir("mcp-sandbox-blocked-preserved-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    });
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+
+    const blockRes = await handlers.blockServer!({ name: "filesystem", blocked: true }, {});
+    assert.equal(blockRes.ok, true);
+
+    const stillBlocked = (res: any) =>
+      res.status?.servers.find((s: { name: string }) => s.name === "filesystem")?.blocked === true;
+
+    // Rewriting a server entry must not silently unblock it.
+    assert.ok(stillBlocked(await handlers.toggleServer!({ name: "filesystem", enabled: true }, {})));
+    assert.ok(stillBlocked(await handlers.enableAllLocal!({}, {})));
+    assert.ok(stillBlocked(await handlers.applyTemplateToServer!({ name: "filesystem" }, {})));
+    assert.ok(
+      stillBlocked(
+        await handlers.updateServerConfig!(
+          { name: "filesystem", config: createDefaultTemplate() },
+          {},
+        ),
+      ),
+    );
+    assert.ok(stillBlocked(await handlers.applyTemplateToAll!({}, {})));
+
+    // The block is still enforced after every rewrite.
+    const afterMutations = harness.runTransform();
+    assert.equal(afterMutations.filesystem, undefined);
 
     if (typeof cleanup === "function") await cleanup();
   });
