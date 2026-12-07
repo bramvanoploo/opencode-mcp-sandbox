@@ -53,7 +53,7 @@ function resolveBundledSrtCliPath(): string | undefined {
     return cachedBundledCliPath ?? undefined;
   }
   try {
-    const entryUrl = import.meta.resolve("@carderne/sandbox-runtime");
+    const entryUrl = import.meta.resolve("@bramvanoploo/sandbox-runtime");
     const cliPath = fileURLToPath(new URL("./cli.js", entryUrl));
     cachedBundledCliPath = existsSync(cliPath) ? cliPath : null;
   } catch {
@@ -70,7 +70,7 @@ function resolveBundledSeccompDir(): string[] {
     return cachedSeccompDirs;
   }
   try {
-    const entryUrl = import.meta.resolve("@carderne/sandbox-runtime");
+    const entryUrl = import.meta.resolve("@bramvanoploo/sandbox-runtime");
     const seccompDir = fileURLToPath(new URL("../vendor/seccomp", entryUrl));
     cachedSeccompDirs = existsSync(seccompDir) ? [seccompDir] : [];
   } catch {
@@ -105,7 +105,7 @@ export function resolveSrtRunner(
   const bundledCli = resolveBundledSrtCliPath();
   if (bundledCli) {
     // OpenCode runs as a compiled binary where process.execPath is opencode itself,
-    // so we must invoke the bundled @carderne/sandbox-runtime CLI with Node.js.
+    // so we must invoke the bundled @bramvanoploo/sandbox-runtime CLI with Node.js.
     const nodeBin = findExecutableInPath("node", env) ?? "node";
     return {
       available: true,

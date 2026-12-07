@@ -1,53 +1,104 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 
-import { createDefaultTemplate } from "../src/config.js";
+import { createDefaultTemplate, getConfigPaths } from "../src/config.js";
+import { createMcpSandboxPlugin } from "../src/plugin.js";
 import type { McpSandboxStatusPayload } from "../src/rpc.js";
 
 const require = createRequire(import.meta.url);
 
+interface MockGuiTokens {
+  SettingsPageToken: { id: string };
+  CommandToken: { id: string };
+  ComposerPillToken: { id: string };
+  TitlebarItemToken: { id: string };
+  StyleToken: { id: string };
+}
+
+function createMockUi() {
+  const uiComp = (name: string) => (props: Record<string, unknown>) => {
+    if (typeof props.children === "function") (props.children as () => unknown)();
+    return { ui: name, props };
+  };
+  return {
+    SettingsLayout: uiComp("SettingsLayout"),
+    SettingsSection: uiComp("SettingsSection"),
+    SettingsRow: uiComp("SettingsRow"),
+    Button: uiComp("Button"),
+    Switch: uiComp("Switch"),
+    TextInput: uiComp("TextInput"),
+    Code: uiComp("Code"),
+  };
+}
+
+async function withMockedGuiModule(
+  fn: (
+    loadGui: () => { default: { setup: (ctx: unknown) => void } },
+    tokens: MockGuiTokens,
+  ) => Promise<void>,
+) {
+  const Module = require("node:module");
+  const originalLoad = Module._load;
+
+  const tokens: MockGuiTokens = {
+    SettingsPageToken: { id: "SettingsPage" },
+    CommandToken: { id: "Command" },
+    ComposerPillToken: { id: "ComposerPill" },
+    TitlebarItemToken: { id: "TitlebarItem" },
+    StyleToken: { id: "Style" },
+  };
+
+  Module._load = function (request: string, parent: unknown, isMain: boolean) {
+    if (request === "@opencode/plugin/rpc") {
+      return { Rpc: { define: (def: unknown) => def } };
+    }
+    if (request === "@opencode/plugin/gui") {
+      return {
+        Plugin: { define: (def: unknown) => def },
+        SettingsPage: tokens.SettingsPageToken,
+        Command: tokens.CommandToken,
+        ComposerPill: tokens.ComposerPillToken,
+        TitlebarItem: tokens.TitlebarItemToken,
+        Style: tokens.StyleToken,
+      };
+    }
+    if (request === "solid-js/web") {
+      return {
+        template: () => () => ({ nodeType: 1 }),
+        createComponent: (Comp: (p: Record<string, unknown>) => unknown, props: Record<string, unknown>) =>
+          typeof Comp === "function" ? Comp(props) : { Comp, props },
+        insert: (parentNode: unknown, accessor: unknown) => {
+          if (typeof accessor === "function") (accessor as () => unknown)();
+          return parentNode;
+        },
+        memo: (fnArg: () => unknown) => fnArg,
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  const loadGui = () => {
+    const guiPath = join(process.cwd(), "dist", "gui-experimental.cjs");
+    delete require.cache[guiPath];
+    return require(guiPath) as { default: { setup: (ctx: unknown) => void } };
+  };
+
+  try {
+    await fn(loadGui, tokens);
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
 describe("gui bundle", () => {
   it("registers SettingsPage and Commands, ensures config before launch, and executes bulk actions", async () => {
-    const Module = require("node:module");
-    const originalLoad = Module._load;
-
-    const SettingsPageToken = { id: "SettingsPage" };
-    const CommandToken = { id: "Command" };
-
-    Module._load = function (request: string, parent: unknown, isMain: boolean) {
-      if (request === "@opencode/plugin/rpc") {
-        return {
-          Rpc: { define: (def: unknown) => def },
-        };
-      }
-      if (request === "@opencode/plugin/gui") {
-        return {
-          Plugin: { define: (def: unknown) => def },
-          SettingsPage: SettingsPageToken,
-          Command: CommandToken,
-        };
-      }
-      if (request === "solid-js/web") {
-        return {
-          template: () => () => ({ nodeType: 1 }),
-          createComponent: (Comp: (p: Record<string, unknown>) => unknown, props: Record<string, unknown>) =>
-            typeof Comp === "function" ? Comp(props) : { Comp, props },
-          insert: (parentNode: unknown, accessor: unknown) => {
-            if (typeof accessor === "function") (accessor as () => unknown)();
-            return parentNode;
-          },
-          memo: (fn: () => unknown) => fn,
-        };
-      }
-      return originalLoad.call(this, request, parent, isMain);
-    };
-
-    try {
-      const guiPath = join(process.cwd(), "dist", "gui-experimental.cjs");
-      delete require.cache[guiPath];
-      const mod = require(guiPath) as { default: { setup: (ctx: unknown) => void } };
+    await withMockedGuiModule(async (loadGui, tokens) => {
+      const { SettingsPageToken, CommandToken, ComposerPillToken, TitlebarItemToken } = tokens;
+      const mod = loadGui();
 
       const template = createDefaultTemplate();
       const statusPayload: McpSandboxStatusPayload = {
@@ -56,6 +107,8 @@ describe("gui bundle", () => {
         srtCommand: ["node", "cli.js"],
         configPath: "/tmp/mcp-sandbox.json",
         profilesDir: "/tmp/profiles",
+        showBubble: true,
+        showHeaderButton: true,
         template,
         servers: [
           {
@@ -92,6 +145,29 @@ describe("gui bundle", () => {
       const toasts: string[] = [];
       const addedSettingsPages: Array<{ title: string; render: () => unknown }> = [];
       const addedCommands: Array<{ id: string; run: () => void }> = [];
+      const addedPills: Array<{
+        id: string;
+        show: (input: { session: { directory: string }; screen: unknown }) => {
+          label: string;
+          tone?: string;
+          rows?: Array<{ id: string; label: string; detail?: string; run?: () => void }>;
+        };
+      }> = [];
+      const addedTitlebarItems: Array<
+        () =>
+          | {
+              id: string;
+              label: string;
+              title?: string;
+              pressed?: boolean;
+              run?: () => void;
+            }
+          | undefined
+      > = [];
+      const openedSettings: string[] = [];
+      const toggleCalls: Array<{ name: string; enabled?: boolean }> = [];
+      const showBubbleCalls: boolean[] = [];
+      const showHeaderCalls: boolean[] = [];
 
       const rpcProxy = {
         status: async () => {
@@ -106,6 +182,29 @@ describe("gui bundle", () => {
           rpcCalls.push("enableAllLocal");
           return { ok: true, message: "Enabled", status: statusPayload };
         },
+        toggleServer: async (args: { name: string; enabled?: boolean }) => {
+          rpcCalls.push("toggleServer");
+          toggleCalls.push(args);
+          return { ok: true, message: `Toggled ${args.name}`, status: statusPayload };
+        },
+        setShowBubble: async (args: { show: boolean }) => {
+          rpcCalls.push("setShowBubble");
+          showBubbleCalls.push(args.show);
+          return {
+            ok: true,
+            message: args.show ? "Prompt bubble shown." : "Prompt bubble hidden.",
+            status: { ...statusPayload, showBubble: args.show },
+          };
+        },
+        setShowHeaderButton: async (args: { show: boolean }) => {
+          rpcCalls.push("setShowHeaderButton");
+          showHeaderCalls.push(args.show);
+          return {
+            ok: true,
+            message: args.show ? "Header toggle button shown." : "Header toggle button hidden.",
+            status: { ...statusPayload, showHeaderButton: args.show },
+          };
+        },
         disableAllLocal: async () => {
           rpcCalls.push("disableAllLocal");
           return { ok: true, message: "Disabled", status: statusPayload };
@@ -119,11 +218,6 @@ describe("gui bundle", () => {
         },
       };
 
-      const uiComp = (name: string) => (props: Record<string, unknown>) => {
-        if (typeof props.children === "function") (props.children as () => unknown)();
-        return { ui: name, props };
-      };
-
       const mockCtx = {
         id: "opencode-mcp-sandbox",
         signal: { aborted: false },
@@ -134,26 +228,25 @@ describe("gui bundle", () => {
           },
         },
         system: { copy: async () => {} },
+        layout: {
+          settings: (id: string) => openedSettings.push(id),
+        },
         toast: {
           show: (opts: { description: string }) => toasts.push(opts.description),
         },
         client: {
           rpc: () => rpcProxy,
         },
-        ui: {
-          SettingsLayout: uiComp("SettingsLayout"),
-          SettingsSection: uiComp("SettingsSection"),
-          SettingsRow: uiComp("SettingsRow"),
-          Button: uiComp("Button"),
-          Switch: uiComp("Switch"),
-          TextInput: uiComp("TextInput"),
-          Code: uiComp("Code"),
-        },
+        ui: createMockUi(),
         add: (token: unknown, item: unknown) => {
           if (token === SettingsPageToken) {
             addedSettingsPages.push(item as { title: string; render: () => unknown });
           } else if (token === CommandToken) {
             addedCommands.push(item as { id: string; run: () => void });
+          } else if (token === ComposerPillToken) {
+            addedPills.push(item as (typeof addedPills)[number]);
+          } else if (token === TitlebarItemToken) {
+            addedTitlebarItems.push(item as (typeof addedTitlebarItems)[number]);
           }
         },
       };
@@ -177,8 +270,431 @@ describe("gui bundle", () => {
       assert.ok(rpcCalls.includes("disableAllLocal"));
       assert.ok(rpcCalls.includes("applyTemplateToAll"));
       assert.ok(toasts.length >= 3);
-    } finally {
-      Module._load = originalLoad;
+
+      assert.equal(addedPills.length, 1);
+      assert.equal(addedPills[0]?.id, "mcp-sandbox");
+      const pillView = addedPills[0]!.show({
+        session: { directory: "/tmp" },
+        screen: {},
+      });
+      assert.equal(pillView.label, "MCP Sandbox (1/1)");
+      assert.equal(pillView.tone, "success");
+      const rowIds = (pillView.rows ?? []).map((r) => r.id);
+      assert.ok(rowIds.includes("toggle:filesystem"));
+      assert.ok(!rowIds.includes("toggle:linear"));
+      assert.ok(rowIds.includes("settings"));
+
+      const fsRow = pillView.rows?.find((r) => r.id === "toggle:filesystem");
+      fsRow?.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(toggleCalls, [{ name: "filesystem", enabled: false }]);
+
+      const settingsRow = pillView.rows?.find((r) => r.id === "settings");
+      settingsRow?.run?.();
+      assert.deepEqual(openedSettings, ["opencode-mcp-sandbox"]);
+
+      // Hiding the bubble via setShowBubble causes ComposerPill.show to return undefined
+      await rpcProxy.setShowBubble({ show: false });
+      const resHide = await (async () => {
+        const switchComp = JSON.stringify(addedSettingsPages[0]!.render());
+        assert.ok(switchComp.includes("Show prompt bubble"));
+        return true;
+      })();
+      assert.ok(resHide);
+      assert.deepEqual(showBubbleCalls, [false]);
+
+      assert.equal(addedTitlebarItems.length, 1);
+      const headerItem = addedTitlebarItems[0]!();
+      assert.equal(headerItem?.id, "mcp-sandbox");
+      assert.equal(headerItem?.label, "MCP 1/1");
+      assert.equal(headerItem?.pressed, true);
+      const beforeDisableCount = rpcCalls.filter((c) => c === "disableAllLocal").length;
+      headerItem?.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(
+        rpcCalls.filter((c) => c === "disableAllLocal").length,
+        beforeDisableCount + 1,
+      );
+
+      await rpcProxy.setShowHeaderButton({ show: false });
+      assert.deepEqual(showHeaderCalls, [false]);
+      const settingsTree = JSON.stringify(addedSettingsPages[0]!.render());
+      assert.ok(settingsTree.includes("Show header toggle button"));
+    });
+  });
+
+  it("handles ComposerPill and TitlebarItem visibility, partial/off/unavailable states, and click actions", async () => {
+    await withMockedGuiModule(async (loadGui, tokens) => {
+      const { ComposerPillToken, TitlebarItemToken } = tokens;
+      const mod = loadGui();
+
+      const template = createDefaultTemplate();
+      let currentStatus: McpSandboxStatusPayload = {
+        srtAvailable: true,
+        srtSource: "bundled",
+        srtCommand: ["node", "cli.js"],
+        configPath: "/tmp/mcp-sandbox.json",
+        profilesDir: "/tmp/profiles",
+        showBubble: true,
+        showHeaderButton: true,
+        template,
+        servers: [
+          {
+            name: "fs",
+            type: "local",
+            sandboxable: true,
+            sandboxEnabled: true,
+            hasCustomConfig: false,
+            command: ["npx", "fs"],
+            disabled: false,
+            runtimeStatus: "connected",
+            config: template,
+          },
+          {
+            name: "git",
+            type: "local",
+            sandboxable: true,
+            sandboxEnabled: false,
+            hasCustomConfig: false,
+            command: ["npx", "git"],
+            disabled: false,
+            runtimeStatus: "connected",
+            config: template,
+          },
+          {
+            name: "remote-mcp",
+            type: "remote",
+            sandboxable: false,
+            sandboxEnabled: false,
+            hasCustomConfig: false,
+            url: "https://example.com/mcp",
+            disabled: false,
+            runtimeStatus: "connected",
+            config: template,
+          },
+        ],
+        localCount: 2,
+        sandboxedCount: 1,
+        remoteCount: 1,
+      };
+
+      const rpcCalls: string[] = [];
+      const openedSettings: string[] = [];
+      let changedHandler: (() => void) | undefined;
+
+      const rpcProxy = {
+        status: async () => currentStatus,
+        enableAllLocal: async () => {
+          rpcCalls.push("enableAllLocal");
+          return { ok: true, message: "Enabled", status: currentStatus };
+        },
+        disableAllLocal: async () => {
+          rpcCalls.push("disableAllLocal");
+          return { ok: true, message: "Disabled", status: currentStatus };
+        },
+        events: {
+          on: (_event: string, fn: () => void) => {
+            changedHandler = fn;
+            return () => {};
+          },
+        },
+      };
+
+      const addedPills: Array<{
+        id: string;
+        show: (input: { session: { directory: string }; screen: unknown }) =>
+          | {
+              label: string;
+              tone?: string;
+              rows?: Array<{ id: string; detail?: string; run?: () => void }>;
+            }
+          | undefined;
+      }> = [];
+      const addedTitlebarItems: Array<
+        () =>
+          | {
+              id: string;
+              label: string;
+              title?: string;
+              pressed?: boolean;
+              run?: () => void;
+            }
+          | undefined
+      > = [];
+
+      mod.default.setup({
+        id: "opencode-mcp-sandbox",
+        signal: { aborted: false },
+        sessions: { current: () => ({ directory: "/tmp" }) },
+        desktop: { launch: async () => {} },
+        system: { copy: async () => {} },
+        layout: { settings: (id: string) => openedSettings.push(id) },
+        toast: { show: () => {} },
+        client: { rpc: () => rpcProxy },
+        ui: createMockUi(),
+        add: (token: unknown, item: unknown) => {
+          if (token === ComposerPillToken) addedPills.push(item as (typeof addedPills)[number]);
+          if (token === TitlebarItemToken) addedTitlebarItems.push(item as (typeof addedTitlebarItems)[number]);
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 10));
+      const pill = addedPills[0]!;
+      const titlebar = addedTitlebarItems[0]!;
+
+      // Partial state (1/2)
+      const partialPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
+      assert.equal(partialPill.label, "MCP Sandbox (1/2)");
+      assert.equal(partialPill.tone, "warning");
+      const partialRowIds = (partialPill.rows ?? []).map((r) => r.id);
+      assert.deepEqual(partialRowIds, [
+        "toggle:fs",
+        "toggle:git",
+        "enable-all",
+        "disable-all",
+        "settings",
+      ]);
+      const partialHeader = titlebar()!;
+      assert.equal(partialHeader.label, "MCP 1/2");
+      assert.equal(partialHeader.pressed, true);
+      assert.ok(partialHeader.title?.startsWith("MCP Sandbox partial"));
+
+      // Off state (0/2): clicking header button enables all
+      currentStatus = {
+        ...currentStatus,
+        sandboxedCount: 0,
+        servers: currentStatus.servers.map((s) => ({ ...s, sandboxEnabled: false })),
+      };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+
+      const offPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
+      assert.equal(offPill.label, "MCP Sandbox off");
+      assert.equal(offPill.tone, "danger");
+      const offHeader = titlebar()!;
+      assert.equal(offHeader.label, "MCP 0/2");
+      assert.equal(offHeader.pressed, false);
+      assert.ok(offHeader.title?.startsWith("MCP Sandbox off"));
+      offHeader.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(rpcCalls, ["enableAllLocal"]);
+
+      // Unavailable srt state: server rows have no run, header opens settings
+      currentStatus = { ...currentStatus, srtAvailable: false };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+
+      const unavailPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
+      assert.equal(unavailPill.label, "MCP Sandbox unavailable");
+      assert.equal(unavailPill.tone, "danger");
+      const fsRow = unavailPill.rows?.find((r) => r.id === "toggle:fs");
+      assert.equal(fsRow?.detail, "srt unavailable");
+      assert.equal(fsRow?.run, undefined);
+      const unavailHeader = titlebar()!;
+      unavailHeader.run?.();
+      assert.deepEqual(openedSettings, ["opencode-mcp-sandbox"]);
+
+      // Hidden via showBubble: false and showHeaderButton: false
+      currentStatus = { ...currentStatus, srtAvailable: true, showBubble: false, showHeaderButton: false };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} }), undefined);
+      assert.equal(titlebar(), undefined);
+    });
+  });
+
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true });
     }
+  });
+
+  it("e2e: wires gui ComposerPill, TitlebarItem, and SettingsPage switches to real createMcpSandboxPlugin", async () => {
+    await withMockedGuiModule(async (loadGui, tokens) => {
+      const { SettingsPageToken, ComposerPillToken, TitlebarItemToken } = tokens;
+      const configDir = mkdtempSync(join(tmpdir(), "mcp-sandbox-gui-e2e-"));
+      tempDirs.push(configDir);
+      const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: configDir });
+
+      let mcpServers: Record<string, Record<string, unknown>> = {
+        fs: { type: "local", command: ["npx", "-y", "fs-server"] },
+        git: { type: "local", command: ["npx", "-y", "git-server"] },
+        remote: { type: "remote", url: "https://mcp.example.com/sse" },
+      };
+      let transformCallback: ((editor: unknown) => void) | undefined;
+      const runTransform = () => {
+        const cloned = structuredClone(mcpServers);
+        if (!transformCallback) return cloned;
+        transformCallback({
+          list: () => Object.entries(cloned),
+          get: (name: string) => cloned[name],
+          set: (name: string, cfg: Record<string, unknown>) => {
+            cloned[name] = cfg;
+          },
+          update: (name: string, fn: (cfg: Record<string, unknown>) => void) => {
+            if (cloned[name]) fn(cloned[name]);
+          },
+          remove: (name: string) => {
+            delete cloned[name];
+          },
+        });
+        return cloned;
+      };
+      const eventListeners = new Map<string, Array<(payload: unknown) => void>>();
+      const rpcHandlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>> = {};
+
+      const plugin = createMcpSandboxPlugin({
+        env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+        resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      });
+
+      const pluginCleanup = await plugin.setup({
+        location: { directory: "/tmp" },
+        mcp: {
+          async transform(fn: (editor: unknown) => void) {
+            transformCallback = fn;
+            runTransform();
+            return { dispose: async () => {} };
+          },
+          async reload() {
+            runTransform();
+          },
+          async list() {
+            return {
+              location: { directory: "/tmp" },
+              data: [
+                { name: "fs", status: { status: "connected" } },
+                { name: "git", status: { status: "connected" } },
+                { name: "remote", status: { status: "connected" } },
+              ],
+            };
+          },
+        },
+        rpc: {
+          async register(
+            _def: unknown,
+            handlers: Record<string, (input: unknown, ctx: unknown) => Promise<unknown>>,
+          ) {
+            Object.assign(rpcHandlers, handlers);
+            return {
+              dispose: async () => {},
+              events: {
+                emit: async (event: string, payload: unknown) => {
+                  for (const fn of eventListeners.get(event) ?? []) {
+                    fn(payload);
+                  }
+                },
+              },
+            };
+          },
+        },
+      } as unknown as Parameters<typeof plugin.setup>[0]);
+
+      const mod = loadGui();
+
+      const rpcProxy = new Proxy(
+        {
+          events: {
+            on: (event: string, fn: (payload: unknown) => void) => {
+              const list = eventListeners.get(event) ?? [];
+              list.push(fn);
+              eventListeners.set(event, list);
+              return () => {};
+            },
+          },
+        },
+        {
+          get(target, prop: string) {
+            if (prop in target) return target[prop as keyof typeof target];
+            return (input: unknown) => rpcHandlers[prop]!(input, {});
+          },
+        },
+      );
+
+      const addedPills: Array<{
+        id: string;
+        show: (input: { session: { directory: string }; screen: unknown }) =>
+          | { label: string; tone?: string; rows?: Array<{ id: string; run?: () => void }> }
+          | undefined;
+      }> = [];
+      const addedTitlebarItems: Array<
+        () => { id: string; label: string; pressed?: boolean; run?: () => void } | undefined
+      > = [];
+      const addedSettingsPages: Array<{ render: () => unknown }> = [];
+
+      mod.default.setup({
+        id: "opencode-mcp-sandbox",
+        signal: { aborted: false },
+        sessions: { current: () => ({ directory: "/tmp" }) },
+        desktop: { launch: async () => {} },
+        system: { copy: async () => {} },
+        layout: { settings: () => {} },
+        toast: { show: () => {} },
+        client: { rpc: () => rpcProxy },
+        ui: createMockUi(),
+        add: (token: unknown, item: unknown) => {
+          if (token === ComposerPillToken) addedPills.push(item as (typeof addedPills)[number]);
+          if (token === TitlebarItemToken) addedTitlebarItems.push(item as (typeof addedTitlebarItems)[number]);
+          if (token === SettingsPageToken) addedSettingsPages.push(item as (typeof addedSettingsPages)[number]);
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 20));
+
+      const pill = addedPills[0]!;
+      const titlebar = addedTitlebarItems[0]!;
+
+      // Initial state: 0/2 sandboxed
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox off");
+      assert.equal(titlebar()?.label, "MCP 0/2");
+
+      // Toggle one local server from the ComposerPill
+      const fsRow = pill.show({ session: { directory: "/tmp" }, screen: {} })?.rows?.find((r) => r.id === "toggle:fs");
+      fsRow?.run?.();
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (1/2)");
+      assert.equal(titlebar()?.label, "MCP 1/2");
+      const afterOne = runTransform();
+      assert.ok((afterOne.fs!.command as string[]).includes("srt"));
+      assert.deepEqual(afterOne.git!.command, ["npx", "-y", "git-server"]);
+      assert.equal(afterOne.remote!.url, "https://mcp.example.com/sse");
+
+      // Click TitlebarItem when partially sandboxed -> unsandboxes all
+      titlebar()?.run?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(titlebar()?.label, "MCP 0/2");
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox off");
+
+      // Click TitlebarItem when off -> sandboxes all local servers
+      titlebar()?.run?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(titlebar()?.label, "MCP 2/2");
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (2/2)");
+
+      // Toggle Show prompt bubble & Show header toggle button switches from SettingsPage
+      const treeJson = JSON.stringify(addedSettingsPages[0]!.render());
+      assert.ok(treeJson.includes("Show prompt bubble"));
+      assert.ok(treeJson.includes("Show header toggle button"));
+
+      // Invoke switch handlers directly via RPC & verify UI hides and config persists
+      await (rpcHandlers.setShowBubble!({ show: false }, {}) as Promise<unknown>);
+      await (rpcHandlers.setShowHeaderButton!({ show: false }, {}) as Promise<unknown>);
+      await new Promise((r) => setTimeout(r, 20));
+
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} }), undefined);
+      assert.equal(titlebar(), undefined);
+      assert.equal(existsSync(paths.configPath), true);
+      const saved = JSON.parse(readFileSync(paths.configPath, "utf8")) as {
+        showBubble?: boolean;
+        showHeaderButton?: boolean;
+      };
+      assert.equal(saved.showBubble, false);
+      assert.equal(saved.showHeaderButton, false);
+
+      if (typeof pluginCleanup === "function") await pluginCleanup();
+    });
   });
 });

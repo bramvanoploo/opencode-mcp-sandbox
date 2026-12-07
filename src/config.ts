@@ -32,6 +32,8 @@ export interface McpServerSandboxEntry {
 
 export interface McpSandboxConfigFile {
   srtCommand?: string[];
+  showBubble?: boolean;
+  showHeaderButton?: boolean;
   template: SrtProfileConfig;
   servers: Record<string, McpServerSandboxEntry>;
 }
@@ -415,9 +417,14 @@ export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandb
           .map((item) => item.trim())
       : undefined;
 
+    const showBubble = parsed.showBubble !== false;
+    const showHeaderButton = parsed.showHeaderButton !== false;
+
     return {
       config: {
         ...(srtCommand && srtCommand.length > 0 ? { srtCommand } : {}),
+        ...(showBubble ? {} : { showBubble: false }),
+        ...(showHeaderButton ? {} : { showHeaderButton: false }),
         template,
         servers,
       },
@@ -461,6 +468,8 @@ export function saveMcpSandboxConfig(configPath: string, config: McpSandboxConfi
   }
   const serializable: McpSandboxConfigFile = {
     ...(config.srtCommand && config.srtCommand.length > 0 ? { srtCommand: config.srtCommand } : {}),
+    ...(config.showBubble === false ? { showBubble: false } : {}),
+    ...(config.showHeaderButton === false ? { showHeaderButton: false } : {}),
     template: config.template,
     servers: cleanServers,
   };

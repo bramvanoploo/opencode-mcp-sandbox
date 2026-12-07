@@ -27,8 +27,11 @@ node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>.j
 
 ```jsonc
 {
-  // Optional: override the srt runner command (defaults to bundled @carderne/sandbox-runtime)
+  // Optional: override the srt runner command (defaults to bundled @bramvanoploo/sandbox-runtime)
   // "srtCommand": ["srt"],
+  // Optional: show/hide the prompt bubble and header toggle button (both default to true)
+  // "showBubble": true,
+  // "showHeaderButton": true,
   "template": {
     "network": {
       "allowedDomains": [],

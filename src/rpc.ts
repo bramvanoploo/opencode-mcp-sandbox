@@ -42,6 +42,8 @@ export interface McpSandboxStatusPayload {
   configPath: string;
   profilesDir: string;
   configError?: string;
+  showBubble: boolean;
+  showHeaderButton: boolean;
   template: SrtProfileConfig;
   servers: McpServerStatusItem[];
   localCount: number;
@@ -127,6 +129,8 @@ const STATUS_PAYLOAD_SCHEMA = {
     configPath: { type: "string" },
     profilesDir: { type: "string" },
     configError: { type: "string" },
+    showBubble: { type: "boolean" },
+    showHeaderButton: { type: "boolean" },
     template: SRT_PROFILE_SCHEMA,
     servers: { type: "array", items: SERVER_STATUS_ITEM_SCHEMA },
     localCount: { type: "number" },
@@ -139,6 +143,8 @@ const STATUS_PAYLOAD_SCHEMA = {
     "srtCommand",
     "configPath",
     "profilesDir",
+    "showBubble",
+    "showHeaderButton",
     "template",
     "servers",
     "localCount",
@@ -215,6 +221,28 @@ export const McpSandboxRpc = Rpc.define({
           template: SRT_PROFILE_SCHEMA,
         },
         required: ["template"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    setShowBubble: {
+      input: {
+        type: "object",
+        properties: {
+          show: { type: "boolean" },
+        },
+        required: ["show"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    setShowHeaderButton: {
+      input: {
+        type: "object",
+        properties: {
+          show: { type: "boolean" },
+        },
+        required: ["show"],
         additionalProperties: false,
       },
       output: ACTION_RESULT_SCHEMA,

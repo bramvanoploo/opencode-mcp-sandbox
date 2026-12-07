@@ -2,9 +2,21 @@
 
 ## OpenCode Desktop
 
+### Prompt Bubble & Header Toggle Button
+
+- **Prompt Bubble** (above the composer input, enabled by default):
+  - Displays the current local MCP sandbox state (`MCP Sandbox (x/y)`, `MCP Sandbox off`, `MCP Sandbox`, or `MCP Sandbox unavailable`).
+  - Lists **only toggleable local MCP servers** (remote HTTP/SSE servers are excluded) so you can toggle each server's sandbox on or off with one click.
+  - Includes bulk **Sandbox all local servers** / **Unsandbox all local servers** actions (when multiple local servers are configured) and a shortcut to **MCP Sandbox settings...**.
+- **Header Toggle Button** (in the window titlebar, enabled by default):
+  - Shows `MCP <sandboxed>/<local>` with green (all sandboxed), amber (partially sandboxed), or red (off / unavailable) styling.
+  - Clicking it toggles all local MCP servers between sandboxed and unsandboxed (or opens settings if `srt` is unavailable or no local servers are configured).
+- Both controls can be shown or hidden from **Settings → MCP Sandbox → Overview & Quick Actions** using the **Show prompt bubble** and **Show header toggle button** switches.
+
 Open **Settings → MCP Sandbox**:
 
 - **Overview & Quick Actions**:
+  - **Show prompt bubble** and **Show header toggle button** switches (both on by default).
   - One-click **Sandbox all local**, **Unsandbox all**, and **Apply template to all** buttons.
   - **Open mcp-sandbox.json** button (auto-creates `mcp-sandbox.json` with defaults if it does not exist yet).
   - **Configuration error (fail-closed active)** banner if `mcp-sandbox.json` fails to parse.

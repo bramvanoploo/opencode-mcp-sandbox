@@ -185,6 +185,8 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           configPath: paths.configPath,
           profilesDir: paths.profilesDir,
           ...(lastConfigError ? { configError: lastConfigError } : {}),
+          showBubble: cfg.showBubble !== false,
+          showHeaderButton: cfg.showHeaderButton !== false,
           template: cloneProfile(cfg.template),
           servers,
           localCount: localServers.length,
@@ -201,6 +203,30 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         await emitChanged();
         return { ok, message, status };
       };
+
+      const updateUiPreference = (
+        key: "showBubble" | "showHeaderButton",
+        rawInput: unknown,
+        label: string,
+      ) =>
+        withConfigLock(async () => {
+          const input = isRecord(rawInput) ? rawInput : {};
+          const { config: cfg, parseError } = loadConfigState();
+          if (parseError) {
+            const status = await buildStatus();
+            return { ok: false, message: parseError, status };
+          }
+          const show = input.show !== false;
+          cfg[key] = show;
+          saveMcpSandboxConfig(paths.configPath, cfg);
+          const status = await buildStatus();
+          await emitChanged();
+          return {
+            ok: true,
+            message: `${label} ${show ? "shown" : "hidden"}.`,
+            status,
+          };
+        });
 
       const transformRegistration = await ctx.mcp.transform((editor) => {
         const { config: cfg, failClosedAllLocal } = loadConfigState();
@@ -317,7 +343,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             const runner = getRunner(cfg);
             if (!runner.available) {
               return reloadAndBuildResult(
-                "srt CLI is unavailable. Install @carderne/sandbox-runtime or add srt to PATH.",
+                "srt CLI is unavailable. Install @bramvanoploo/sandbox-runtime or add srt to PATH.",
                 false,
               );
             }
@@ -455,6 +481,14 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               status,
             };
           });
+        },
+
+        setShowBubble(rawInput) {
+          return updateUiPreference("showBubble", rawInput, "Prompt bubble");
+        },
+
+        setShowHeaderButton(rawInput) {
+          return updateUiPreference("showHeaderButton", rawInput, "Header toggle button");
         },
 
         applyPresetToTemplate(rawInput) {
