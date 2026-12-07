@@ -19,8 +19,9 @@ interface MockGuiTokens {
   StyleToken: { id: string };
 }
 
-function createMockUi() {
+function createMockUi(rendered?: Array<{ ui: string; props: Record<string, unknown> }>) {
   const uiComp = (name: string) => (props: Record<string, unknown>) => {
+    rendered?.push({ ui: name, props });
     if (typeof props.children === "function") (props.children as () => unknown)();
     return { ui: name, props };
   };
@@ -29,6 +30,8 @@ function createMockUi() {
     SettingsSection: uiComp("SettingsSection"),
     SettingsRow: uiComp("SettingsRow"),
     Button: uiComp("Button"),
+    IconButton: uiComp("IconButton"),
+    Tooltip: uiComp("Tooltip"),
     Switch: uiComp("Switch"),
     TextInput: uiComp("TextInput"),
     Code: uiComp("Code"),
@@ -67,15 +70,61 @@ async function withMockedGuiModule(
       };
     }
     if (request === "solid-js/web") {
+      const createMockNode = (html?: string): Record<string, unknown> => {
+        const children: unknown[] = [];
+        const node: Record<string, unknown> = {
+          nodeType: 1,
+          ...(html !== undefined ? { html } : {}),
+          children,
+          style: { setProperty: () => {}, removeProperty: () => {} },
+          setAttribute: () => {},
+          removeAttribute: () => {},
+          addEventListener: () => {},
+        };
+        let firstChildNode: Record<string, unknown> | undefined;
+        let nextSiblingNode: Record<string, unknown> | undefined;
+        Object.defineProperty(node, "firstChild", {
+          get: () => {
+            if (!firstChildNode) {
+              firstChildNode = createMockNode();
+              children.push(firstChildNode);
+            }
+            return firstChildNode;
+          },
+        });
+        Object.defineProperty(node, "nextSibling", {
+          get: () => {
+            if (!nextSiblingNode) {
+              nextSiblingNode = createMockNode();
+              children.push(nextSiblingNode);
+            }
+            return nextSiblingNode;
+          },
+        });
+        return node;
+      };
       return {
-        template: () => () => ({ nodeType: 1 }),
+        template: (html: string) => () => createMockNode(html),
         createComponent: (Comp: (p: Record<string, unknown>) => unknown, props: Record<string, unknown>) =>
           typeof Comp === "function" ? Comp(props) : { Comp, props },
         insert: (parentNode: unknown, accessor: unknown) => {
-          if (typeof accessor === "function") (accessor as () => unknown)();
+          const val = typeof accessor === "function" ? (accessor as () => unknown)() : accessor;
+          if (
+            parentNode &&
+            typeof parentNode === "object" &&
+            Array.isArray((parentNode as { children?: unknown[] }).children)
+          ) {
+            (parentNode as { children: unknown[] }).children.push(val);
+          }
           return parentNode;
         },
         memo: (fnArg: () => unknown) => fnArg,
+        delegateEvents: () => {},
+        effect: (fnArg: (prev?: unknown) => unknown, init?: unknown) => fnArg(init ?? {}),
+        style: () => {},
+        setStyleProperty: () => {},
+        setAttribute: () => {},
+        addEventListener: () => {},
       };
     }
     return originalLoad.call(this, request, parent, isMain);
@@ -218,6 +267,7 @@ describe("gui bundle", () => {
         },
       };
 
+      const renderedUi: Array<{ ui: string; props: Record<string, unknown> }> = [];
       const mockCtx = {
         id: "opencode-mcp-sandbox",
         signal: { aborted: false },
@@ -237,7 +287,7 @@ describe("gui bundle", () => {
         client: {
           rpc: () => rpcProxy,
         },
-        ui: createMockUi(),
+        ui: createMockUi(renderedUi),
         add: (token: unknown, item: unknown) => {
           if (token === SettingsPageToken) {
             addedSettingsPages.push(item as { title: string; render: () => unknown });
@@ -261,6 +311,18 @@ describe("gui bundle", () => {
       // Render SettingsPage and find the "Open mcp-sandbox.json" button handler
       const tree = JSON.stringify(addedSettingsPages[0]!.render());
       assert.ok(tree.includes("MCP Sandbox"));
+      assert.ok(renderedUi.some((c) => c.ui === "Tooltip" && c.props.value === "Block"));
+      assert.ok(renderedUi.some((c) => c.ui === "Tooltip" && c.props.value === "Uninstall"));
+      assert.ok(
+        renderedUi.some(
+          (c) => c.ui === "IconButton" && c.props.icon === "circle-ban-sign" && c.props.label === "Block",
+        ),
+      );
+      assert.ok(
+        renderedUi.some(
+          (c) => c.ui === "IconButton" && c.props.icon === "trash" && c.props.label === "Uninstall",
+        ),
+      );
 
       for (const cmd of addedCommands) {
         cmd.run();
@@ -469,7 +531,7 @@ describe("gui bundle", () => {
       await new Promise((r) => setTimeout(r, 10));
 
       const offPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
-      assert.equal(offPill.label, "MCP Sandbox off");
+      assert.equal(offPill.label, "MCP Sandbox (off)");
       assert.equal(offPill.tone, "danger");
       const offHeader = titlebar()!;
       assert.equal(offHeader.label, "MCP 0/2");
@@ -647,7 +709,7 @@ describe("gui bundle", () => {
       const titlebar = addedTitlebarItems[0]!;
 
       // Initial state: 0/2 sandboxed
-      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox off");
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (off)");
       assert.equal(titlebar()?.label, "MCP 0/2");
 
       // Toggle one local server from the ComposerPill
@@ -666,7 +728,7 @@ describe("gui bundle", () => {
       titlebar()?.run?.();
       await new Promise((r) => setTimeout(r, 20));
       assert.equal(titlebar()?.label, "MCP 0/2");
-      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox off");
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (off)");
 
       // Click TitlebarItem when off -> sandboxes all local servers
       titlebar()?.run?.();

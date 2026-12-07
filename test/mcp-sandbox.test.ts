@@ -543,6 +543,7 @@ describe("createMcpSandboxPlugin", () => {
     options: { listThrows?: boolean; emitThrows?: boolean } = {},
   ) {
     let transformCallback: ((editor: any) => void) | undefined;
+    let executeBeforeHook: ((event: any) => Promise<void> | void) | undefined;
     let rpcHandlers: Record<string, (input: unknown, ctx: any) => Promise<any>> = {};
     let reloadCount = 0;
     const emittedEvents: Array<{ name: string; payload: unknown }> = [];
@@ -607,11 +608,23 @@ describe("createMcpSandboxPlugin", () => {
           };
         },
       },
+      tool: {
+        hook: async (name: string, cb: (event: any) => Promise<void> | void) => {
+          if (name === "execute.before") {
+            executeBeforeHook = cb;
+          }
+          return { dispose: async () => {} };
+        },
+      },
     };
 
     return {
       mockCtx,
       runTransform,
+      runExecuteBefore: async (tool: string, input: unknown = {}) => {
+        if (!executeBeforeHook) return;
+        await executeBeforeHook({ tool, input });
+      },
       getReloadCount: () => reloadCount,
       getHandlers: () => rpcHandlers,
       getEmittedEvents: () => emittedEvents,
@@ -962,6 +975,179 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal((await handlers.setShowBubble!({ show: false }, {})).ok, false);
     assert.equal((await handlers.setShowHeaderButton!({ show: false }, {})).ok, false);
     assert.equal(readFileSync(paths.configPath, "utf8"), "{ invalid json");
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("blocks remote and local MCP servers via transform and execute.before (including batch) and supports blockAll", async () => {
+    const configDir = makeTempDir("mcp-sandbox-blocking-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+      linear: { type: "remote", url: "https://mcp.linear.app/sse" },
+      context7: { type: "remote", url: "https://mcp.context7.com/mcp" },
+    });
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+
+    // Block a single remote server
+    const blockLinear = await handlers.blockServer!({ name: "linear", blocked: true }, {});
+    assert.equal(blockLinear.ok, true);
+    assert.equal(blockLinear.status.blockedCount, 1);
+    assert.equal(
+      blockLinear.status.servers.find((s: { name: string }) => s.name === "linear")?.blocked,
+      true,
+    );
+
+    const afterSingleBlock = harness.runTransform();
+    assert.equal(afterSingleBlock.linear, undefined);
+    assert.ok(afterSingleBlock.context7);
+    assert.ok(afterSingleBlock.filesystem);
+
+    // execute.before blocks linear tools directly and inside batch, while allowing context7 & built-ins
+    await assert.rejects(() => harness.runExecuteBefore("linear_list_issues", {}), /blocked/i);
+    await assert.rejects(
+      () =>
+        harness.runExecuteBefore("batch", {
+          tool_calls: [
+            { tool: "read", parameters: { filePath: "a.txt" } },
+            { tool: "linear_create_issue", parameters: { title: "x" } },
+          ],
+        }),
+      /blocked/i,
+    );
+    await harness.runExecuteBefore("context7_query-docs", {});
+    await harness.runExecuteBefore("bash", { command: "echo ok" });
+
+    // Block all remote servers + default remote blocking, but allow explicit allowlist override
+    const blockRemote = await handlers.blockAllRemote!({}, {});
+    assert.equal(blockRemote.ok, true);
+    assert.equal(blockRemote.status.blockRemoteByDefault, true);
+    assert.equal(blockRemote.status.blockedCount, 2);
+    await assert.rejects(() => harness.runExecuteBefore("context7_query-docs", {}), /blocked/i);
+
+    const allowContext7 = await handlers.blockServer!({ name: "context7", blocked: false }, {});
+    assert.equal(allowContext7.ok, true);
+    const afterAllowContext7 = harness.runTransform();
+    assert.ok(afterAllowContext7.context7);
+    assert.equal(afterAllowContext7.linear, undefined);
+    await harness.runExecuteBefore("context7_query-docs", {});
+
+    // Block everything (local + remote)
+    const blockAllRes = await handlers.blockAll!({}, {});
+    assert.equal(blockAllRes.ok, true);
+    assert.equal(blockAllRes.status.blockedCount, 3);
+    assert.equal(blockAllRes.status.blockAllByDefault, true);
+    const afterBlockAll = harness.runTransform();
+    assert.deepEqual(Object.keys(afterBlockAll), []);
+    await assert.rejects(() => harness.runExecuteBefore("filesystem_read_file", {}), /blocked/i);
+    await assert.rejects(() => harness.runExecuteBefore("context7_query-docs", {}), /blocked/i);
+
+    // Unblock all
+    const unblockAllRes = await handlers.unblockAll!({}, {});
+    assert.equal(unblockAllRes.ok, true);
+    assert.equal(unblockAllRes.status.blockedCount, 0);
+    const afterUnblockAll = harness.runTransform();
+    assert.ok(afterUnblockAll.filesystem);
+    assert.ok(afterUnblockAll.linear);
+    assert.ok(afterUnblockAll.context7);
+    await harness.runExecuteBefore("linear_list_issues", {});
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("uninstalls configured MCP servers from opencode.json and opencode.jsonc (preserving comments)", async () => {
+    const configDir = makeTempDir("mcp-sandbox-uninstall-cfg-");
+    const projectDir = makeTempDir("mcp-sandbox-uninstall-proj-");
+    const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: configDir });
+
+    // Global opencode.json (0o600 permissions should be preserved after uninstall)
+    const globalOpenCodePath = `${configDir}/opencode.json`;
+    writeFileSync(
+      globalOpenCodePath,
+      JSON.stringify(
+        {
+          mcp: {
+            linear: { type: "remote", url: "https://mcp.linear.app/sse" },
+            keepGlobal: { type: "local", command: ["npx", "keep"] },
+          },
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+    chmodSync(globalOpenCodePath, 0o600);
+
+    // Project opencode.jsonc with comments
+    const projectOpenCodeJsonc = `${projectDir}/opencode.jsonc`;
+    writeFileSync(
+      projectOpenCodeJsonc,
+      `{
+  // Project MCP configuration
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": ["npx", "fs"]
+    },
+    // Keep this server
+    "git": {
+      "type": "local",
+      "command": ["uvx", "mcp-server-git"]
+    }
+  }
+}
+`,
+      "utf8",
+    );
+
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+      git: { type: "local", command: ["uvx", "mcp-server-git"] },
+      linear: { type: "remote", url: "https://mcp.linear.app/sse" },
+    });
+    harness.mockCtx.location = { directory: projectDir };
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+
+    // Sandbox filesystem first so a profile file and config entry exist
+    const toggleFs = await handlers.toggleServer!({ name: "filesystem", enabled: true }, {});
+    const fsProfilePath = toggleFs.status.servers.find((s: { name: string }) => s.name === "filesystem")?.profilePath;
+    assert.ok(fsProfilePath);
+    assert.equal(existsSync(fsProfilePath), true);
+
+    // Uninstall filesystem (from opencode.jsonc)
+    const uninstallFs = await handlers.uninstallServer!({ name: "filesystem" }, {});
+    assert.equal(uninstallFs.ok, true);
+    assert.equal(existsSync(fsProfilePath), false);
+    const jsoncAfter = readFileSync(projectOpenCodeJsonc, "utf8");
+    assert.ok(jsoncAfter.includes("// Project MCP configuration"));
+    assert.ok(jsoncAfter.includes("// Keep this server"));
+    assert.equal(jsoncAfter.includes('"filesystem"'), false);
+    assert.equal(jsoncAfter.includes('"git"'), true);
+
+    // Uninstall linear (from global opencode.json)
+    const uninstallLinear = await handlers.uninstallServer!({ name: "linear" }, {});
+    assert.equal(uninstallLinear.ok, true);
+    assert.equal(statSync(globalOpenCodePath).mode & 0o777, 0o600);
+    const globalParsed = JSON.parse(readFileSync(globalOpenCodePath, "utf8"));
+    assert.equal(globalParsed.mcp.linear, undefined);
+    assert.ok(globalParsed.mcp.keepGlobal);
+
+    // Uninstalling nonexistent server fails cleanly
+    const uninstallMissing = await handlers.uninstallServer!({ name: "nonexistent" }, {});
+    assert.equal(uninstallMissing.ok, false);
 
     if (typeof cleanup === "function") await cleanup();
   });

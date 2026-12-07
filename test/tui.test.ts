@@ -111,6 +111,30 @@ describe("tui plugin", () => {
         rpcCalls.push({ method: "clearServerLogs", input });
         return { ok: true, message: "Cleared sandbox logs" };
       },
+      blockServer: async (input: unknown) => {
+        rpcCalls.push({ method: "blockServer", input });
+        return { ok: true, message: "Updated block state", status: currentStatus };
+      },
+      blockAll: async (input: unknown) => {
+        rpcCalls.push({ method: "blockAll", input });
+        return { ok: true, message: "Blocked all", status: currentStatus };
+      },
+      unblockAll: async (input: unknown) => {
+        rpcCalls.push({ method: "unblockAll", input });
+        return { ok: true, message: "Unblocked all", status: currentStatus };
+      },
+      blockAllRemote: async (input: unknown) => {
+        rpcCalls.push({ method: "blockAllRemote", input });
+        return { ok: true, message: "Blocked all remote", status: currentStatus };
+      },
+      unblockAllRemote: async (input: unknown) => {
+        rpcCalls.push({ method: "unblockAllRemote", input });
+        return { ok: true, message: "Unblocked all remote", status: currentStatus };
+      },
+      uninstallServer: async (input: unknown) => {
+        rpcCalls.push({ method: "uninstallServer", input });
+        return { ok: true, message: "Uninstalled server", status: currentStatus };
+      },
     };
 
     const mockContext: any = {
@@ -134,26 +158,32 @@ describe("tui plugin", () => {
           },
           select: async () => selectQueue.shift(),
           prompt: async () => promptQueue.shift(),
+          confirm: async () => true,
         },
       },
     };
 
     await tuiPlugin.setup(mockContext);
-    assert.equal(commands.size, 6);
+    assert.equal(commands.size, 9);
 
     // Direct palette commands
     await commands.get("mcp-sandbox.enable-all")!.run();
     await commands.get("mcp-sandbox.disable-all")!.run();
     await commands.get("mcp-sandbox.apply-template-all")!.run();
+    await commands.get("mcp-sandbox.block-all")!.run();
+    await commands.get("mcp-sandbox.unblock-all")!.run();
     await commands.get("mcp-sandbox.status")!.run();
     assert.equal(alerts.length, 1);
     assert.ok(alerts[0]!.message.includes("filesystem [local]"));
     assert.ok(alerts[0]!.message.includes("linear [remote]"));
 
-    // Manage -> select remote server -> alert
-    selectQueue.push("server:linear");
+    // Manage -> select remote server -> toggle block & uninstall
+    selectQueue.push("server:linear", "toggle-block");
     await commands.get("mcp-sandbox.manage")!.run();
-    assert.equal(alerts.length, 2);
+    assert.ok(rpcCalls.some((c) => c.method === "blockServer"));
+    selectQueue.push("server:linear", "uninstall");
+    await commands.get("mcp-sandbox.manage")!.run();
+    assert.ok(rpcCalls.some((c) => c.method === "uninstallServer"));
 
     // Manage -> select local server -> customize -> edit all list fields + toggle booleans -> save
     selectQueue.push(

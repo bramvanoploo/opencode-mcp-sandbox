@@ -17,9 +17,11 @@ Open **Settings → MCP Sandbox**:
 
 - **Overview & Quick Actions**:
   - **Show prompt bubble** and **Show header toggle button** switches (both on by default).
-  - One-click **Sandbox all local**, **Unsandbox all**, and **Apply template to all** buttons.
+  - One-click **Sandbox all local**, **Unsandbox all**, **Apply template to all**, **Block all**, and **Unblock all** buttons.
   - **Open mcp-sandbox.json** button (auto-creates `mcp-sandbox.json` with defaults if it does not exist yet).
   - **Configuration error (fail-closed active)** banner if `mcp-sandbox.json` fails to parse.
+- **Companion Plugins**:
+  - Shows installation/load status (`Installed`, `Restart OpenCode`, `Not installed`, or `Failed`) for `@bramvanoploo/opencode-sandbox` and `@bramvanoploo/opencode-leak-guard`, with one-click **Install** / **Install Both** buttons.
 - **Default Template**:
   - Collapsed by default behind **Configure / Collapse** (shows a summary of domain, `allowRead`, and `allowWrite` counts while collapsed).
   - Load a built-in preset (`strict`, `workspace`, `networked-npm`) or customize individual fields and click **Save template**.
@@ -27,9 +29,10 @@ Open **Settings → MCP Sandbox**:
   - Displays each local server's live connection status (`connected`, `failed`, `disabled`, etc.) and whether it uses `Default template` or `Modified`.
   - **Logs**: Expandable, scrollable per-server log viewer with keyword search, **All / Allowed / Blocked** filters, **Refresh**, and **Clear**.
   - **Configure / Collapse**: Inline per-server editor with **Preview srt JSON** (shows user rules JSON; mandatory protected paths are added on write) and **Apply template** (saves the server's customized rules and reloads MCP; unsaved edits are preserved across background status refreshes).
-  - **Switch**: Enables or disables `srt` sandboxing for that server (disabled when `srt` is unavailable).
+  - **Block / Unblock** and **Uninstall** buttons (`Uninstall` removes the server from `opencode.json` / `opencode.jsonc` and cleans up its profile and logs).
+  - **Switch**: Enables or disables `srt` sandboxing for that server (disabled when `srt` is unavailable or the server is blocked).
 - **Remote MCP Servers**:
-  - Separate section below local servers, collapsed by default behind **Show / Hide**, listing remote HTTP/SSE servers as non-sandboxable.
+  - Separate section below local servers, collapsed by default behind **Show / Hide**, listing remote HTTP/SSE servers as non-sandboxable with **Block all remote** / **Unblock all remote** and per-server **Block / Unblock** / **Uninstall** actions.
 - **Links**:
   - Quick links to the GitHub repository and issue tracker.
 
@@ -38,13 +41,17 @@ Open **Settings → MCP Sandbox**:
 - `MCP Sandbox: Sandbox all local servers`
 - `MCP Sandbox: Unsandbox all local servers`
 - `MCP Sandbox: Apply template to all local servers`
+- `MCP Sandbox: Block all MCP servers`
+- `MCP Sandbox: Unblock all MCP servers`
 
 ## OpenCode TUI
 
 Open the Command Palette (`Ctrl+P` or `/`) and search for **MCP Sandbox**:
 
-- `MCP Sandbox: Manage servers` — interactive dialog to run bulk actions, edit the default template, or manage individual local servers:
-  - Toggle `srt` sandbox on/off
+- `MCP Sandbox: Manage servers` — interactive dialog to run bulk actions (sandbox/unsandbox local, apply template, block/unblock all or all remote), edit the default template, or manage individual servers:
+  - Toggle `srt` sandbox on/off (local servers)
+  - Block / Unblock MCP server
+  - Uninstall MCP server
   - Apply default template
   - Customize sandbox config fields interactively
   - View generated `srt` settings JSON
@@ -53,5 +60,7 @@ Open the Command Palette (`Ctrl+P` or `/`) and search for **MCP Sandbox**:
 - `MCP Sandbox: Sandbox all local servers`
 - `MCP Sandbox: Unsandbox all local servers`
 - `MCP Sandbox: Apply template to all local servers`
+- `MCP Sandbox: Block all MCP servers`
+- `MCP Sandbox: Unblock all MCP servers`
 - `MCP Sandbox: Edit default template`
 - `MCP Sandbox: Show status` — displays runtime info, server sandbox states, and any `Config error`
