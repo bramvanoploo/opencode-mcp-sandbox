@@ -610,6 +610,7 @@ describe("gui bundle", () => {
       const plugin = createMcpSandboxPlugin({
         env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
         resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+        fetchLatestVersion: async () => undefined,
       });
 
       const pluginCleanup = await plugin.setup({

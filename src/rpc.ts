@@ -1,5 +1,9 @@
 import { Rpc } from "@opencode/plugin/rpc";
-import type { CompanionPluginStatus } from "./companions.js";
+import {
+  TRIAD_PLUGIN_IDS,
+  type EnrichedCompanionStatus,
+  type PluginUpdateInfo,
+} from "./companions.js";
 import { isRecord, type PresetId, type SrtProfileConfig } from "./config.js";
 import {
   formatSandboxLogEntry,
@@ -54,7 +58,8 @@ export interface McpSandboxStatusPayload {
   sandboxedCount: number;
   remoteCount: number;
   blockedCount?: number;
-  companions?: CompanionPluginStatus[];
+  companions?: EnrichedCompanionStatus[];
+  selfUpdate?: PluginUpdateInfo;
 }
 
 const SRT_PROFILE_SCHEMA = {
@@ -141,6 +146,9 @@ const COMPANION_STATUS_SCHEMA = {
     active: { type: "boolean" },
     pendingRestart: { type: "boolean" },
     failedError: { type: "string" },
+    installedVersion: { type: "string" },
+    latestVersion: { type: "string" },
+    updateAvailable: { type: "boolean" },
   },
   required: [
     "id",
@@ -154,6 +162,21 @@ const COMPANION_STATUS_SCHEMA = {
     "active",
     "pendingRestart",
   ],
+  additionalProperties: false,
+} as const;
+
+const PLUGIN_UPDATE_INFO_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string", enum: [...TRIAD_PLUGIN_IDS] },
+    packageName: { type: "string" },
+    title: { type: "string" },
+    installedVersion: { type: "string" },
+    latestVersion: { type: "string" },
+    updateAvailable: { type: "boolean" },
+    checkedAt: { type: "number" },
+  },
+  required: ["id", "packageName", "title", "updateAvailable"],
   additionalProperties: false,
 } as const;
 
@@ -177,6 +200,7 @@ const STATUS_PAYLOAD_SCHEMA = {
     remoteCount: { type: "number" },
     blockedCount: { type: "number" },
     companions: { type: "array", items: COMPANION_STATUS_SCHEMA },
+    selfUpdate: PLUGIN_UPDATE_INFO_SCHEMA,
   },
   required: [
     "srtAvailable",
@@ -377,6 +401,24 @@ export const McpSandboxRpc = Rpc.define({
       },
       output: ACTION_RESULT_SCHEMA,
     },
+    checkUpdates: {
+      input: { type: "object", additionalProperties: false },
+      output: STATUS_PAYLOAD_SCHEMA,
+    },
+    updatePlugin: {
+      input: {
+        type: "object",
+        properties: {
+          id: {
+            type: "string",
+            enum: [...TRIAD_PLUGIN_IDS, "all"],
+          },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
     getServerLogs: {
       input: {
         type: "object",
@@ -504,4 +546,21 @@ export function parseListInput(raw: string): string[] {
 
 export function formatListInput(items: readonly string[]): string {
   return items.join(", ");
+}
+
+export interface OutdatedPluginCandidate {
+  id: string;
+  packageName: string;
+  title: string;
+  installedVersion?: string;
+  latestVersion?: string;
+}
+
+export function getOutdatedPlugins(
+  status: Pick<McpSandboxStatusPayload, "selfUpdate" | "companions">,
+): OutdatedPluginCandidate[] {
+  return [
+    ...(status.selfUpdate?.updateAvailable ? [status.selfUpdate] : []),
+    ...(status.companions ?? []).filter((c) => Boolean(c.updateAvailable)),
+  ];
 }

@@ -14,8 +14,8 @@ Every generated `srt` profile automatically appends mandatory write-protected pa
 
 - `~/.config/opencode/mcp-sandbox.json`
 - `~/.config/opencode/mcp-sandbox/profiles/` and `~/.config/opencode/mcp-sandbox/logs/`
-- `~/.config/opencode/opencode.json`, `opencode.jsonc`, and `sandbox.json`
-- Project-level `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, `.opencode/opencode.jsonc`, and `.opencode/sandbox.json`
+- `~/.config/opencode/opencode.json`, `opencode.jsonc`, `sandbox.json`, `leak-guard.json`, `leak-guard-audit.jsonl`, and `leak-guard-audit.jsonl.1`
+- Project-level `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json`, `.opencode/opencode.jsonc`, `.opencode/sandbox.json`, and `.opencode/leak-guard.json`
 - The plugin's own `dist/` directory
 
 ## Input Validation & File Permissions

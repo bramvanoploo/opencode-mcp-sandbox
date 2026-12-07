@@ -411,6 +411,9 @@ describe("bounded sandbox logs", () => {
     assert.ok(profileJson.filesystem.denyWrite.includes(paths.configPath));
     assert.ok(profileJson.filesystem.denyWrite.includes(paths.profilesDir));
     assert.ok(profileJson.filesystem.denyWrite.includes(paths.logsDir));
+    assert.ok(profileJson.filesystem.denyWrite.includes(join(paths.configDir, "leak-guard.json")));
+    assert.ok(profileJson.filesystem.denyWrite.includes(join(paths.configDir, "leak-guard-audit.jsonl")));
+    assert.ok(profileJson.filesystem.denyWrite.includes(".opencode/leak-guard.json"));
     if (process.platform !== "win32") {
       assert.equal(statSync(profilePath).mode & 0o777, 0o600);
     }
@@ -657,6 +660,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -766,6 +770,7 @@ describe("createMcpSandboxPlugin", () => {
     const freshPlugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: freshConfigDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
     const freshCleanup = await freshPlugin.setup(freshHarness.mockCtx);
     const ensured = await freshHarness.getHandlers().ensureConfigFile!({}, {});
@@ -826,6 +831,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: false, source: "unavailable", command: [] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -873,6 +879,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -904,6 +911,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -932,6 +940,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -990,6 +999,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -1116,6 +1126,7 @@ describe("createMcpSandboxPlugin", () => {
     const plugin = createMcpSandboxPlugin({
       env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
       resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
     });
 
     const cleanup = await plugin.setup(harness.mockCtx);
@@ -1148,6 +1159,41 @@ describe("createMcpSandboxPlugin", () => {
     // Uninstalling nonexistent server fails cleanly
     const uninstallMissing = await handlers.uninstallServer!({ name: "nonexistent" }, {});
     assert.equal(uninstallMissing.ok, false);
+
+    if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("checkUpdates and updatePlugin RPCs report and apply updates", async () => {
+    const configDir = makeTempDir("mcp-sandbox-updates-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    });
+    const updated: string[] = [];
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async (pkg) =>
+        pkg === "@bramvanoploo/opencode-mcp-sandbox" ? "99.0.0" : undefined,
+      updatePlugin: async (pkg) => {
+        updated.push(pkg);
+      },
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+
+    const checked = (await handlers.checkUpdates!({}, {})) as McpSandboxStatusPayload;
+    assert.equal(checked.selfUpdate?.latestVersion, "99.0.0");
+    assert.equal(checked.selfUpdate?.updateAvailable, true);
+
+    const badTarget = await handlers.updatePlugin!({ id: "not-a-plugin" }, {});
+    assert.equal(badTarget.ok, false);
+
+    const applied = await handlers.updatePlugin!({ id: "opencode-mcp-sandbox" }, {});
+    assert.equal(applied.ok, true);
+    assert.deepEqual(updated, ["@bramvanoploo/opencode-mcp-sandbox"]);
+    assert.equal((applied.status as McpSandboxStatusPayload).selfUpdate?.updateAvailable, false);
 
     if (typeof cleanup === "function") await cleanup();
   });

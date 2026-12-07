@@ -4,8 +4,11 @@ import type { Context as PluginContext } from "@opencode/plugin/promise/plugin";
 import type { RpcRegistration } from "@opencode/plugin/promise/rpc";
 
 import {
+  createPluginUpdateTracker,
   detectCompanionPlugins,
   installCompanionPlugins,
+  isTriadPluginId,
+  UPDATE_CHECK_INTERVAL_MS,
   type CompanionPluginId,
   type LoadedPluginInfo,
 } from "./companions.js";
@@ -55,6 +58,8 @@ export interface McpSandboxPluginDeps {
   env?: NodeJS.ProcessEnv;
   resolveRunner?: (customCommand?: readonly string[]) => SrtRunnerInfo;
   installPlugin?: (packageName: string) => Promise<void>;
+  updatePlugin?: (packageName: string) => Promise<void>;
+  fetchLatestVersion?: (packageName: string) => Promise<string | undefined>;
 }
 
 export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
@@ -192,23 +197,41 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         }
       };
 
-      const getCompanionStatuses = async () => {
-        let loadedPlugins: ReadonlyArray<LoadedPluginInfo> = [];
+      const getLoadedPlugins = async (): Promise<ReadonlyArray<LoadedPluginInfo>> => {
         try {
           const pluginApi = (ctx as unknown as {
             plugin?: { list?: () => Promise<{ data?: ReadonlyArray<LoadedPluginInfo> }> };
           }).plugin;
           const listed = await pluginApi?.list?.();
-          if (Array.isArray(listed?.data)) loadedPlugins = listed.data;
+          return Array.isArray(listed?.data) ? listed.data : [];
         } catch {
-          // Ignore plugin list errors.
+          return [];
         }
+      };
+
+      const getCompanionStatuses = async (loadedPlugins?: ReadonlyArray<LoadedPluginInfo>) => {
+        const plugins = loadedPlugins ?? (await getLoadedPlugins());
         const projectDir = ctx.location?.directory || process.cwd();
         return detectCompanionPlugins(
-          loadedPlugins,
+          plugins,
           getOpenCodeConfigCandidates(paths.configDir, projectDir, env),
         );
       };
+
+      const updateTracker = createPluginUpdateTracker("opencode-mcp-sandbox", {
+        env,
+        fetchLatestVersion: deps.fetchLatestVersion,
+        updatePlugin: deps.updatePlugin,
+      });
+
+      const runSilentUpdateCheck = () => {
+        void getLoadedPlugins()
+          .then((plugins) => updateTracker.checkAll(plugins))
+          .catch(() => {});
+      };
+      runSilentUpdateCheck();
+      const updateTimer = setInterval(runSilentUpdateCheck, UPDATE_CHECK_INTERVAL_MS);
+      updateTimer.unref?.();
 
       const buildStatus = async (): Promise<McpSandboxStatusPayload> => {
         const { config: cfg } = loadConfigState();
@@ -274,6 +297,8 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         const remoteCount = servers.length - localServers.length;
         const blockedCount = servers.filter((s) => s.blocked).length;
 
+        const loadedPlugins = await getLoadedPlugins();
+
         return {
           srtAvailable: runner.available,
           srtSource: runner.source,
@@ -291,7 +316,11 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           sandboxedCount,
           remoteCount,
           blockedCount,
-          companions: await getCompanionStatuses(),
+          companions: updateTracker.enrichCompanions(
+            await getCompanionStatuses(loadedPlugins),
+            loadedPlugins,
+          ),
+          selfUpdate: updateTracker.getSelfStatus(loadedPlugins),
         };
       };
 
@@ -812,6 +841,35 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           };
         },
 
+        async checkUpdates() {
+          await updateTracker.checkAll(await getLoadedPlugins(), true);
+          return buildStatus();
+        },
+
+        async updatePlugin(rawInput) {
+          const input = isRecord(rawInput) ? rawInput : {};
+          const rawId = input.id;
+          if (!isTriadPluginId(rawId) && rawId !== "all") {
+            return {
+              ok: false,
+              message: `Invalid plugin id: ${String(rawId ?? "")}.`,
+              status: await buildStatus(),
+            };
+          }
+          const result = await updateTracker.updateTarget(
+            rawId,
+            await getLoadedPlugins(),
+          );
+          if (result.ok) {
+            await emitChanged();
+          }
+          return {
+            ok: result.ok,
+            message: result.message,
+            status: await buildStatus(),
+          };
+        },
+
         async getServerLogs(rawInput) {
           const input = isRecord(rawInput) ? rawInput : {};
           const name = typeof input.name === "string" ? input.name : "";
@@ -865,6 +923,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
       });
 
       return async () => {
+        clearInterval(updateTimer);
         await toolHookRegistration?.dispose?.();
         await rpcRegistration?.dispose();
         await transformRegistration.dispose();
