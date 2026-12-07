@@ -1,5 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc";
-import type { PresetId, SrtProfileConfig } from "./config.js";
+import { isRecord, type PresetId, type SrtProfileConfig } from "./config.js";
 import {
   formatSandboxLogEntry,
   type SandboxLogEntry,
@@ -7,7 +7,7 @@ import {
   type SandboxLogKind,
 } from "./logs.js";
 
-export { formatSandboxLogEntry };
+export { formatSandboxLogEntry, isRecord };
 export type { PresetId, SandboxLogEntry, SandboxLogFilter, SandboxLogKind, SrtProfileConfig };
 
 export interface ServerLogsPayload {
@@ -381,10 +381,6 @@ export function parseActionResult(raw: unknown): McpSandboxActionResult {
     message: typeof raw.message === "string" ? raw.message : "",
     status: isRecord(raw.status) ? (raw.status as unknown as McpSandboxStatusPayload) : undefined,
   };
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
 export function formatRpcError(error: unknown): string {

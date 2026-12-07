@@ -11,7 +11,7 @@ One-click [`@bramvanoploo/sandbox-runtime`](https://www.npmjs.com/package/@bramv
 
 ## Prerequisites
 
-- **Node.js** (used to run the bundled `@bramvanoploo/sandbox-runtime` CLI)
+- **Node.js** (tested on Node.js 24 and 26 LTS; used to run the bundled `@bramvanoploo/sandbox-runtime` CLI)
 - On **Linux**: `bubblewrap` (`bwrap`), `socat`, and `ripgrep` (`rg`)
 - On **macOS**: uses built-in `sandbox-exec`
 - On **Windows**: run `npx srt windows-install` once (one UAC prompt) to provision the `srt-sandbox` user account and WFP filters

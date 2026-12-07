@@ -17,8 +17,8 @@ Your `opencode.json` `mcp` section is **never modified** on disk.
 3. For each enabled **local MCP server** (`type: "local"`), the plugin writes a dedicated `srt` settings JSON file and wraps its in-memory `command` via `mcp-log-wrapper.js`:
 
 ```text
-node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>.jsonl --name <server> -- \
-  <srt-runner> --settings ~/.config/opencode/mcp-sandbox/profiles/<server>.json -- <original command...>
+node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<hash>.jsonl --name <server> -- \
+  <srt-runner> --settings ~/.config/opencode/mcp-sandbox/profiles/<server>-<hash>.json -- <original command...>
 ```
 
 4. Toggling sandboxing off or removing the plugin calls `ctx.mcp.reload()`, immediately restoring the original unwrapped command.

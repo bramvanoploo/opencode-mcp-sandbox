@@ -247,7 +247,7 @@ export default defineTuiPlugin({
 
       if (action === "view-json") {
         await context.ui.dialog.alert({
-          title: `srt settings: ${server.name}`,
+          title: `srt settings (user rules): ${server.name}`,
           message: JSON.stringify(toSrtSettingsJson(server.config), null, 2),
         });
         return;
