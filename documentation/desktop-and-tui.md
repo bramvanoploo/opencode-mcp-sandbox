@@ -21,7 +21,7 @@ Open **Settings → MCP Sandbox**:
   - **Open mcp-sandbox.json** button (auto-creates `mcp-sandbox.json` with defaults if it does not exist yet).
   - **Configuration error (fail-closed active)** banner if `mcp-sandbox.json` fails to parse.
 - **Companion Plugins**:
-  - Shows installation/load status (`Installed`, `Restart OpenCode`, `Not installed`, or `Failed`) for `@bramvanoploo/opencode-sandbox` and `@bramvanoploo/opencode-leak-guard`, with one-click **Install** / **Install Both** buttons.
+  - Shows installation/load status (`Installed`, `Restart OpenCode`, `Not installed`, or `Failed`) and installed/available versions for `@bramvanoploo/opencode-sandbox` and `@bramvanoploo/opencode-leak-guard`, with one-click **Check Updates**, **Update MCP Sandbox**, **Update All**, **Install** / **Install Both**, and per-companion **Update** buttons.
 - **Default Template**:
   - Collapsed by default behind **Configure / Collapse** (shows a summary of domain, `allowRead`, and `allowWrite` counts while collapsed).
   - Load a built-in preset (`strict`, `workspace`, `networked-npm`) or customize individual fields and click **Save template**.
@@ -64,3 +64,4 @@ Open the Command Palette (`Ctrl+P` or `/`) and search for **MCP Sandbox**:
 - `MCP Sandbox: Unblock all MCP servers`
 - `MCP Sandbox: Edit default template`
 - `MCP Sandbox: Show status` — displays runtime info, server sandbox states, and any `Config error`
+- `MCP Sandbox: Check & update security plugins` — checks npm for updates and lets you update `@bramvanoploo/opencode-mcp-sandbox` and installed companion plugins

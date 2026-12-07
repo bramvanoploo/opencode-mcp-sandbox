@@ -11,7 +11,6 @@ import {
 } from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 
-import type { CompanionPluginStatus } from "./companions.js";
 import {
   cloneProfile,
   createDefaultTemplate,
@@ -25,6 +24,7 @@ import {
   formatListInput,
   formatRpcError,
   formatSandboxLogEntry,
+  getOutdatedPlugins,
   isRecord,
   McpSandboxRpc,
   parseActionResult,
@@ -375,8 +375,9 @@ export default Plugin.define({
 
     const localServers = () => status().servers.filter((s) => s.sandboxable);
     const remoteServers = () => status().servers.filter((s) => !s.sandboxable);
-    const companions = (): CompanionPluginStatus[] => status().companions ?? [];
+    const companions = () => status().companions ?? [];
     const missingCompanions = () => companions().filter((c) => !c.installed);
+    const outdatedPlugins = () => getOutdatedPlugins(status());
 
     const rpcOptions = () => {
       const directory = ctx.sessions.current()?.directory;
@@ -1283,20 +1284,71 @@ export default Plugin.define({
                     </Show>
                   </div>
                 </div>
-                <Show when={missingCompanions().length > 1}>
+                <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
                   <ctx.ui.Button
-                    variant="contrast"
+                    variant="neutral"
                     size="small"
                     disabled={busy()}
                     onClick={() =>
-                      void runAction("install companion plugins", () =>
-                        rpc().installCompanion({ id: "all" }, rpcOptions()),
-                      )
+                      void runAction("check for plugin updates", async () => {
+                        const next = (await rpc().checkUpdates({}, rpcOptions())) as McpSandboxStatusPayload;
+                        const count = getOutdatedPlugins(next).length;
+                        return {
+                          ok: true,
+                          message:
+                            count > 0
+                              ? `${count} plugin update(s) available.`
+                              : "All installed security plugins are up to date.",
+                          status: next,
+                        };
+                      })
                     }
                   >
-                    Install Both
+                    Check Updates
                   </ctx.ui.Button>
-                </Show>
+                  <Show when={status().selfUpdate?.updateAvailable}>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() =>
+                        void runAction("update opencode-mcp-sandbox", () =>
+                          rpc().updatePlugin({ id: "opencode-mcp-sandbox" }, rpcOptions()),
+                        )
+                      }
+                    >
+                      Update MCP Sandbox (v{status().selfUpdate?.latestVersion})
+                    </ctx.ui.Button>
+                  </Show>
+                  <Show when={outdatedPlugins().length > 1}>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() =>
+                        void runAction("update all security plugins", () =>
+                          rpc().updatePlugin({ id: "all" }, rpcOptions()),
+                        )
+                      }
+                    >
+                      Update All
+                    </ctx.ui.Button>
+                  </Show>
+                  <Show when={missingCompanions().length > 1}>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() =>
+                        void runAction("install companion plugins", () =>
+                          rpc().installCompanion({ id: "all" }, rpcOptions()),
+                        )
+                      }
+                    >
+                      Install Both
+                    </ctx.ui.Button>
+                  </Show>
+                </div>
               </div>
 
               <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
@@ -1329,6 +1381,20 @@ export default Plugin.define({
                         </div>
 
                         <div style={{ display: "flex", gap: "6px", "align-items": "center" }}>
+                          <Show when={comp.updateAvailable && comp.latestVersion}>
+                            <ctx.ui.Button
+                              variant="contrast"
+                              size="small"
+                              disabled={busy()}
+                              onClick={() =>
+                                void runAction(`update ${comp.title}`, () =>
+                                  rpc().updatePlugin({ id: comp.id }, rpcOptions()),
+                                )
+                              }
+                            >
+                              Update to v{comp.latestVersion}
+                            </ctx.ui.Button>
+                          </Show>
                           <ctx.ui.Button
                             variant="neutral"
                             size="small"

@@ -135,6 +135,14 @@ describe("tui plugin", () => {
         rpcCalls.push({ method: "uninstallServer", input });
         return { ok: true, message: "Uninstalled server", status: currentStatus };
       },
+      checkUpdates: async () => {
+        rpcCalls.push({ method: "checkUpdates", input: {} });
+        return currentStatus;
+      },
+      updatePlugin: async (input: unknown) => {
+        rpcCalls.push({ method: "updatePlugin", input });
+        return { ok: true, message: "Updated plugin", status: currentStatus };
+      },
     };
 
     const mockContext: any = {
@@ -164,7 +172,7 @@ describe("tui plugin", () => {
     };
 
     await tuiPlugin.setup(mockContext);
-    assert.equal(commands.size, 9);
+    assert.equal(commands.size, 10);
 
     // Direct palette commands
     await commands.get("mcp-sandbox.enable-all")!.run();
@@ -236,6 +244,30 @@ describe("tui plugin", () => {
     selectQueue.push("preset:workspace");
     await commands.get("mcp-sandbox.edit-template")!.run();
     assert.ok(rpcCalls.some((c) => c.method === "applyPresetToTemplate"));
+
+    // Update plugins command: up-to-date toast, then update selection
+    await commands.get("mcp-sandbox.update-plugins")!.run();
+    assert.ok(toasts.some((t) => t.message.includes("up to date")));
+
+    currentStatus = makeStatus({
+      selfUpdate: {
+        id: "opencode-mcp-sandbox",
+        packageName: "@bramvanoploo/opencode-mcp-sandbox",
+        title: "opencode-mcp-sandbox",
+        installedVersion: "0.7.1",
+        latestVersion: "0.7.2",
+        updateAvailable: true,
+      },
+    } as Partial<McpSandboxStatusPayload>);
+    selectQueue.push("opencode-mcp-sandbox");
+    await commands.get("mcp-sandbox.update-plugins")!.run();
+    assert.ok(
+      rpcCalls.some(
+        (c) =>
+          c.method === "updatePlugin" &&
+          (c.input as { id?: string }).id === "opencode-mcp-sandbox",
+      ),
+    );
 
     // Manage -> empty servers -> alert
     currentStatus = makeStatus({ servers: [], localCount: 0, remoteCount: 0 });

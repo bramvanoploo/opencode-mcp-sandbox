@@ -10,7 +10,7 @@ One-click [`@bramvanoploo/sandbox-runtime`](https://www.npmjs.com/package/@bramv
 - **[`@bramvanoploo/opencode-leak-guard`](https://github.com/bramvanoploo/opencode-leak-guard)** closes websearch, `webfetch` redirect, remote Git reference, push, and outbound LLM secret-leak channels.
 - **`@bramvanoploo/opencode-mcp-sandbox`** (this plugin) sandboxes the **local MCP server processes** spawned by OpenCode — closing the gap that `opencode-sandbox` cannot intercept — and lets you **block** or **uninstall** both local and remote (`http`/`sse`) MCP servers.
 
-You can check companion plugin status and install missing companions directly from **Settings → MCP Sandbox**.
+You can check companion plugin status, install missing companions, and check for or apply plugin updates directly from **Settings → MCP Sandbox** (or via `MCP Sandbox: Check & update security plugins` in the TUI Command Palette).
 
 ## Prerequisites
 
