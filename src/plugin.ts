@@ -1,13 +1,21 @@
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { Plugin } from "@opencode/plugin";
 import type { Context as PluginContext } from "@opencode/plugin/promise/plugin";
 import type { RpcRegistration } from "@opencode/plugin/promise/rpc";
 
 import {
+  detectCompanionPlugins,
+  installCompanionPlugins,
+  type CompanionPluginId,
+  type LoadedPluginInfo,
+} from "./companions.js";
+import {
   cloneProfile,
   getConfigPaths,
   getMandatoryProtectedWritePaths,
   getPresetById,
+  isSafeObjectKey,
+  isServerBlocked,
   loadMcpSandboxConfigDetailed,
   normalizeProfile,
   saveMcpSandboxConfig,
@@ -15,6 +23,10 @@ import {
   type PresetId,
   type SrtProfileConfig,
 } from "./config.js";
+import {
+  getOpenCodeConfigCandidates,
+  removeMcpServerFromOpenCodeConfigs,
+} from "./opencode-config.js";
 import { clearServerLogs, getServerLogPath, readServerLogs, type SandboxLogKind } from "./logs.js";
 import {
   isRecord,
@@ -42,6 +54,7 @@ interface DiscoveredMcpServer {
 export interface McpSandboxPluginDeps {
   env?: NodeJS.ProcessEnv;
   resolveRunner?: (customCommand?: readonly string[]) => SrtRunnerInfo;
+  installPlugin?: (packageName: string) => Promise<void>;
 }
 
 export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
@@ -135,12 +148,66 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         return undefined;
       };
 
+      const setServersBlocked = (
+        cfg: McpSandboxConfigFile,
+        options: {
+          scope: "all" | "remote";
+          blocked: boolean;
+          preserveEnabled?: boolean;
+        },
+      ): number => {
+        cfg.blockRemoteByDefault = options.blocked;
+        if (options.scope === "all") {
+          cfg.blockAllByDefault = options.blocked;
+        }
+        let count = 0;
+        for (const [name, info] of discovered.entries()) {
+          if (options.scope === "remote" && info.type !== "remote") continue;
+          const existing = cfg.servers[name];
+          if (options.blocked) {
+            cfg.servers[name] = {
+              enabled: options.preserveEnabled ? (existing?.enabled ?? false) : false,
+              blocked: true,
+              config: existing ? cloneProfile(existing.config) : cloneProfile(cfg.template),
+            };
+          } else if (existing) {
+            existing.blocked = false;
+          } else if (cfg.blockAllByDefault) {
+            cfg.servers[name] = {
+              enabled: false,
+              blocked: false,
+              config: cloneProfile(cfg.template),
+            };
+          }
+          count++;
+        }
+        return count;
+      };
+
       const emitChanged = async () => {
         try {
           await rpcRegistration?.events.emit("changed", {});
         } catch {
           // Ignore event emit errors when no listeners are attached.
         }
+      };
+
+      const getCompanionStatuses = async () => {
+        let loadedPlugins: ReadonlyArray<LoadedPluginInfo> = [];
+        try {
+          const pluginApi = (ctx as unknown as {
+            plugin?: { list?: () => Promise<{ data?: ReadonlyArray<LoadedPluginInfo> }> };
+          }).plugin;
+          const listed = await pluginApi?.list?.();
+          if (Array.isArray(listed?.data)) loadedPlugins = listed.data;
+        } catch {
+          // Ignore plugin list errors.
+        }
+        const projectDir = ctx.location?.directory || process.cwd();
+        return detectCompanionPlugins(
+          loadedPlugins,
+          getOpenCodeConfigCandidates(paths.configDir, projectDir, env),
+        );
       };
 
       const buildStatus = async (): Promise<McpSandboxStatusPayload> => {
@@ -174,8 +241,9 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           const info = discovered.get(name)!;
           const entry = cfg.servers[name];
           const type = info.type;
+          const blocked = isServerBlocked(cfg, name, type);
           const sandboxable = type === "local";
-          const sandboxEnabled = sandboxable && entry?.enabled === true;
+          const sandboxEnabled = !blocked && sandboxable && entry?.enabled === true;
           const runtime = runtimeByName.get(name);
           const profile = entry ? cloneProfile(entry.config) : cloneProfile(cfg.template);
 
@@ -184,12 +252,15 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             type,
             sandboxable,
             sandboxEnabled,
+            blocked,
             hasCustomConfig: Boolean(entry),
             ...(info?.command ? { command: [...info.command] } : {}),
             ...(info?.url ? { url: info.url } : {}),
             ...(info?.cwd ? { cwd: info.cwd } : {}),
             disabled: info?.disabled ?? false,
-            runtimeStatus: runtime?.status ?? (info?.disabled ? "disabled" : "unknown"),
+            runtimeStatus: blocked
+              ? "blocked"
+              : (runtime?.status ?? (info?.disabled ? "disabled" : "unknown")),
             ...(runtime?.error ? { runtimeError: runtime.error } : {}),
             ...(sandboxable
               ? { profilePath: getServerProfilePath(paths.profilesDir, name) }
@@ -201,6 +272,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         const localServers = servers.filter((s) => s.sandboxable);
         const sandboxedCount = localServers.filter((s) => s.sandboxEnabled).length;
         const remoteCount = servers.length - localServers.length;
+        const blockedCount = servers.filter((s) => s.blocked).length;
 
         return {
           srtAvailable: runner.available,
@@ -211,11 +283,15 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           ...(lastConfigError ? { configError: lastConfigError } : {}),
           showBubble: cfg.showBubble !== false,
           showHeaderButton: cfg.showHeaderButton !== false,
+          blockRemoteByDefault: cfg.blockRemoteByDefault === true,
+          blockAllByDefault: cfg.blockAllByDefault === true,
           template: cloneProfile(cfg.template),
           servers,
           localCount: localServers.length,
           sandboxedCount,
           remoteCount,
+          blockedCount,
+          companions: await getCompanionStatuses(),
         };
       };
 
@@ -265,6 +341,9 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               url: serverCfg.url,
               disabled: serverCfg.disabled === true,
             });
+            if (isServerBlocked(cfg, name, "remote")) {
+              editor.remove(name);
+            }
             continue;
           }
 
@@ -275,6 +354,11 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             ...(serverCfg.cwd ? { cwd: serverCfg.cwd } : {}),
             disabled: serverCfg.disabled === true,
           });
+
+          if (isServerBlocked(cfg, name, "local")) {
+            editor.remove(name);
+            continue;
+          }
 
           if (failClosedAllLocal) {
             editor.update(name, (draft) => {
@@ -316,6 +400,77 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             });
           });
         }
+      });
+
+      const matchBlockedServerForTool = (
+        toolName: string,
+        cfg: McpSandboxConfigFile,
+        failClosedAllLocal: boolean,
+      ): string | undefined => {
+        const candidates = new Map<string, "local" | "remote">();
+        for (const [name, info] of discovered.entries()) {
+          candidates.set(name, info.type);
+        }
+        for (const name of Object.keys(cfg.servers)) {
+          if (!candidates.has(name)) {
+            candidates.set(name, cfg.blockRemoteByDefault ? "remote" : "local");
+          }
+        }
+        const sortedNames = [...candidates.keys()].sort((a, b) => b.length - a.length);
+        for (const serverName of sortedNames) {
+          const prefixes = [
+            serverName,
+            serverName.replace(/[^a-zA-Z0-9_-]/g, "_"),
+            serverName.replace(/[^a-zA-Z0-9]/g, "_"),
+          ];
+          const matched = prefixes.some(
+            (prefix) =>
+              prefix.length > 0 &&
+              (toolName === prefix ||
+                toolName.startsWith(`${prefix}_`) ||
+                toolName.startsWith(`mcp_${prefix}_`)),
+          );
+          if (!matched) continue;
+          const serverType = candidates.get(serverName)!;
+          if ((failClosedAllLocal && serverType === "local") || isServerBlocked(cfg, serverName, serverType)) {
+            return serverName;
+          }
+          return undefined;
+        }
+        return undefined;
+      };
+
+      const assertToolNotBlocked = (
+        toolName: string,
+        input: unknown,
+        cfg: McpSandboxConfigFile,
+        failClosedAllLocal: boolean,
+        depth = 0,
+      ): void => {
+        const blockedServer = matchBlockedServerForTool(toolName, cfg, failClosedAllLocal);
+        if (blockedServer) {
+          throw new Error(
+            `Tool "${toolName}" is blocked because MCP server "${blockedServer}" is blocked by opencode-mcp-sandbox.`,
+          );
+        }
+        if (toolName === "batch" && depth < 5 && isRecord(input) && Array.isArray(input.tool_calls)) {
+          for (const call of input.tool_calls) {
+            if (isRecord(call) && typeof call.tool === "string") {
+              assertToolNotBlocked(
+                call.tool,
+                call.parameters ?? call.input,
+                cfg,
+                failClosedAllLocal,
+                depth + 1,
+              );
+            }
+          }
+        }
+      };
+
+      const toolHookRegistration = await ctx.tool?.hook?.("execute.before", async (event) => {
+        const { config: cfg, failClosedAllLocal } = loadConfigState();
+        assertToolNotBlocked(event.tool, event.input, cfg, failClosedAllLocal);
       });
 
       rpcRegistration = await ctx.rpc.register(McpSandboxRpc, {
@@ -470,6 +625,113 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           return updateUiPreference("showHeaderButton", rawInput, "Header toggle button");
         },
 
+        blockServer(rawInput) {
+          const { input, name } = readServerInput(rawInput);
+          return mutateServers((cfg) => {
+            if (!name || !isSafeObjectKey(name)) {
+              return { ok: false, message: "Missing or invalid MCP server name." };
+            }
+            const info = discovered.get(name);
+            if (!info) {
+              return { ok: false, message: `MCP server "${name}" is not configured.` };
+            }
+            const existing = cfg.servers[name];
+            const currentlyBlocked = isServerBlocked(cfg, name, info.type);
+            const nextBlocked =
+              typeof input.blocked === "boolean" ? input.blocked : !currentlyBlocked;
+            cfg.servers[name] = {
+              enabled: existing?.enabled ?? false,
+              blocked: nextBlocked,
+              config: existing ? cloneProfile(existing.config) : cloneProfile(cfg.template),
+            };
+            return `${nextBlocked ? "Blocked" : "Unblocked"} MCP server "${name}".`;
+          });
+        },
+
+        blockAllRemote() {
+          return mutateServers((cfg) => {
+            const count = setServersBlocked(cfg, { scope: "remote", blocked: true });
+            return `Blocked ${count} remote MCP server(s) and enabled default remote blocking.`;
+          });
+        },
+
+        unblockAllRemote() {
+          return mutateServers((cfg) => {
+            const count = setServersBlocked(cfg, { scope: "remote", blocked: false });
+            return `Unblocked ${count} remote MCP server(s).`;
+          });
+        },
+
+        blockAll() {
+          return mutateServers((cfg) => {
+            const count = setServersBlocked(cfg, {
+              scope: "all",
+              blocked: true,
+              preserveEnabled: true,
+            });
+            return `Blocked all ${count} MCP server(s).`;
+          });
+        },
+
+        unblockAll() {
+          return mutateServers((cfg) => {
+            const count = setServersBlocked(cfg, { scope: "all", blocked: false });
+            return `Unblocked all ${count} MCP server(s).`;
+          });
+        },
+
+        setBlockRemoteByDefault(rawInput) {
+          const input = isRecord(rawInput) ? rawInput : {};
+          const block = input.block === true;
+          return mutateServers((cfg) => {
+            cfg.blockRemoteByDefault = block;
+            return `Default remote MCP blocking ${block ? "enabled" : "disabled"}.`;
+          });
+        },
+
+        uninstallServer(rawInput) {
+          const { name } = readServerInput(rawInput);
+          return withConfigLock(async () => {
+            if (!name || !isSafeObjectKey(name)) {
+              return reloadAndBuildResult("Missing or invalid MCP server name.", false);
+            }
+            const { config: cfg, parseError } = loadConfigState();
+            if (parseError) {
+              return reloadAndBuildResult(parseError, false);
+            }
+
+            const projectDirs: string[] = [
+              ctx.location?.directory,
+              ctx.location?.project?.directory,
+            ].filter((dir): dir is NonNullable<typeof dir> => typeof dir === "string" && dir.length > 0);
+
+            const removal = removeMcpServerFromOpenCodeConfigs(name, paths, projectDirs, env);
+            if (removal.errors.length > 0 && removal.removedFrom.length === 0) {
+              return reloadAndBuildResult(
+                `Failed to uninstall "${name}": ${removal.errors.join("; ")}`,
+                false,
+              );
+            }
+            if (removal.removedFrom.length === 0) {
+              return reloadAndBuildResult(
+                `MCP server "${name}" was not found in any opencode.json / opencode.jsonc config file.`,
+                false,
+              );
+            }
+
+            delete cfg.servers[name];
+            if (existsSync(paths.configPath)) {
+              saveMcpSandboxConfig(paths.configPath, cfg);
+            }
+            rmSync(getServerProfilePath(paths.profilesDir, name), { force: true });
+            clearServerLogs(paths.logsDir, name);
+
+            return reloadAndBuildResult(
+              `Uninstalled MCP server "${name}" from ${removal.removedFrom.join(", ")}.`,
+            );
+          });
+        },
+
         applyPresetToTemplate(rawInput) {
           return withConfigLock(async () => {
             const input = isRecord(rawInput) ? rawInput : {};
@@ -526,6 +788,30 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           return reloadAndBuildResult("Reloaded MCP servers.");
         },
 
+        async installCompanion(rawInput) {
+          const input = isRecord(rawInput) ? rawInput : {};
+          const rawId = input.id;
+          if (rawId !== "opencode-sandbox" && rawId !== "opencode-leak-guard" && rawId !== "all") {
+            return {
+              ok: false,
+              message: `Invalid companion plugin id: ${String(rawId ?? "")}.`,
+              status: await buildStatus(),
+            };
+          }
+          const id: CompanionPluginId | "all" = rawId;
+          const statuses = await getCompanionStatuses();
+          const result = await installCompanionPlugins(id, statuses, deps.installPlugin);
+          if (result.ok) {
+            await emitChanged();
+          }
+          const status = await buildStatus();
+          return {
+            ok: result.ok,
+            message: result.message,
+            status,
+          };
+        },
+
         async getServerLogs(rawInput) {
           const input = isRecord(rawInput) ? rawInput : {};
           const name = typeof input.name === "string" ? input.name : "";
@@ -579,6 +865,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
       });
 
       return async () => {
+        await toolHookRegistration?.dispose?.();
         await rpcRegistration?.dispose();
         await transformRegistration.dispose();
       };

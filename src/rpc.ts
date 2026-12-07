@@ -1,4 +1,5 @@
 import { Rpc } from "@opencode/plugin/rpc";
+import type { CompanionPluginStatus } from "./companions.js";
 import { isRecord, type PresetId, type SrtProfileConfig } from "./config.js";
 import {
   formatSandboxLogEntry,
@@ -24,6 +25,7 @@ export interface McpServerStatusItem {
   type: "local" | "remote";
   sandboxable: boolean;
   sandboxEnabled: boolean;
+  blocked?: boolean;
   hasCustomConfig: boolean;
   command?: string[];
   url?: string;
@@ -44,11 +46,15 @@ export interface McpSandboxStatusPayload {
   configError?: string;
   showBubble: boolean;
   showHeaderButton: boolean;
+  blockRemoteByDefault?: boolean;
+  blockAllByDefault?: boolean;
   template: SrtProfileConfig;
   servers: McpServerStatusItem[];
   localCount: number;
   sandboxedCount: number;
   remoteCount: number;
+  blockedCount?: number;
+  companions?: CompanionPluginStatus[];
 }
 
 const SRT_PROFILE_SCHEMA = {
@@ -97,6 +103,7 @@ const SERVER_STATUS_ITEM_SCHEMA = {
     type: { type: "string", enum: ["local", "remote"] },
     sandboxable: { type: "boolean" },
     sandboxEnabled: { type: "boolean" },
+    blocked: { type: "boolean" },
     hasCustomConfig: { type: "boolean" },
     command: { type: "array", items: { type: "string" } },
     url: { type: "string" },
@@ -120,6 +127,36 @@ const SERVER_STATUS_ITEM_SCHEMA = {
   additionalProperties: false,
 } as const;
 
+const COMPANION_STATUS_SCHEMA = {
+  type: "object",
+  properties: {
+    id: { type: "string", enum: ["opencode-sandbox", "opencode-leak-guard"] },
+    packageName: { type: "string" },
+    title: { type: "string" },
+    summary: { type: "string" },
+    recommendation: { type: "string" },
+    repoUrl: { type: "string" },
+    npmUrl: { type: "string" },
+    installed: { type: "boolean" },
+    active: { type: "boolean" },
+    pendingRestart: { type: "boolean" },
+    failedError: { type: "string" },
+  },
+  required: [
+    "id",
+    "packageName",
+    "title",
+    "summary",
+    "recommendation",
+    "repoUrl",
+    "npmUrl",
+    "installed",
+    "active",
+    "pendingRestart",
+  ],
+  additionalProperties: false,
+} as const;
+
 const STATUS_PAYLOAD_SCHEMA = {
   type: "object",
   properties: {
@@ -131,11 +168,15 @@ const STATUS_PAYLOAD_SCHEMA = {
     configError: { type: "string" },
     showBubble: { type: "boolean" },
     showHeaderButton: { type: "boolean" },
+    blockRemoteByDefault: { type: "boolean" },
+    blockAllByDefault: { type: "boolean" },
     template: SRT_PROFILE_SCHEMA,
     servers: { type: "array", items: SERVER_STATUS_ITEM_SCHEMA },
     localCount: { type: "number" },
     sandboxedCount: { type: "number" },
     remoteCount: { type: "number" },
+    blockedCount: { type: "number" },
+    companions: { type: "array", items: COMPANION_STATUS_SCHEMA },
   },
   required: [
     "srtAvailable",
@@ -247,6 +288,56 @@ export const McpSandboxRpc = Rpc.define({
       },
       output: ACTION_RESULT_SCHEMA,
     },
+    blockServer: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+          blocked: { type: "boolean" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    blockAllRemote: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    unblockAllRemote: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    blockAll: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    unblockAll: {
+      input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    setBlockRemoteByDefault: {
+      input: {
+        type: "object",
+        properties: {
+          block: { type: "boolean" },
+        },
+        required: ["block"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    uninstallServer: {
+      input: {
+        type: "object",
+        properties: {
+          name: { type: "string" },
+        },
+        required: ["name"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
     applyPresetToTemplate: {
       input: {
         type: "object",
@@ -273,6 +364,17 @@ export const McpSandboxRpc = Rpc.define({
     },
     reloadMcps: {
       input: { type: "object", additionalProperties: false },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    installCompanion: {
+      input: {
+        type: "object",
+        properties: {
+          id: { type: "string", enum: ["opencode-sandbox", "opencode-leak-guard", "all"] },
+        },
+        required: ["id"],
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     getServerLogs: {

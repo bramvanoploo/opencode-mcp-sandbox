@@ -27,6 +27,7 @@ export interface SrtProfileConfig {
 
 export interface McpServerSandboxEntry {
   enabled: boolean;
+  blocked?: boolean;
   config: SrtProfileConfig;
 }
 
@@ -34,6 +35,8 @@ export interface McpSandboxConfigFile {
   srtCommand?: string[];
   showBubble?: boolean;
   showHeaderButton?: boolean;
+  blockRemoteByDefault?: boolean;
+  blockAllByDefault?: boolean;
   template: SrtProfileConfig;
   servers: Record<string, McpServerSandboxEntry>;
 }
@@ -369,6 +372,52 @@ export function stripJsonComments(input: string): string {
   return result;
 }
 
+/**
+ * Strip trailing commas before `}` or `]` while preserving strings.
+ */
+function stripTrailingCommas(input: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < input.length && /\s/.test(input[j]!)) j++;
+      if (input[j] === "}" || input[j] === "]") {
+        continue;
+      }
+    }
+    out += ch;
+  }
+
+  return out;
+}
+
+/**
+ * Parse JSON or JSONC (comments + trailing commas).
+ */
+export function parseJsonc(input: string): unknown {
+  return JSON.parse(stripTrailingCommas(stripJsonComments(input))) as unknown;
+}
+
 export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandboxConfig {
   const defaultTemplate = createDefaultTemplate();
   if (!existsSync(configPath)) {
@@ -401,6 +450,7 @@ export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandb
         if (!isSafeObjectKey(name) || !isRecord(entry)) continue;
         servers[name] = {
           enabled: entry.enabled === true,
+          ...(typeof entry.blocked === "boolean" ? { blocked: entry.blocked } : {}),
           config: normalizeProfile(entry.config, template),
         };
       }
@@ -419,12 +469,16 @@ export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandb
 
     const showBubble = parsed.showBubble !== false;
     const showHeaderButton = parsed.showHeaderButton !== false;
+    const blockRemoteByDefault = parsed.blockRemoteByDefault === true;
+    const blockAllByDefault = parsed.blockAllByDefault === true;
 
     return {
       config: {
         ...(srtCommand && srtCommand.length > 0 ? { srtCommand } : {}),
         ...(showBubble ? {} : { showBubble: false }),
         ...(showHeaderButton ? {} : { showHeaderButton: false }),
+        ...(blockRemoteByDefault ? { blockRemoteByDefault: true } : {}),
+        ...(blockAllByDefault ? { blockAllByDefault: true } : {}),
         template,
         servers,
       },
@@ -444,20 +498,40 @@ export function loadMcpSandboxConfig(configPath: string): McpSandboxConfigFile {
   return loadMcpSandboxConfigDetailed(configPath).config;
 }
 
+export interface WriteFileAtomicOptions {
+  dirMode?: number;
+  fileMode?: number;
+}
+
 /**
- * Atomically write a private (0o600) file inside a private (0o700) directory.
+ * Atomically write a file by writing to a sibling temporary file and renaming.
  */
-export function writePrivateFileAtomic(filePath: string, content: string): void {
+export function writeFileAtomic(
+  filePath: string,
+  content: string,
+  options: WriteFileAtomicOptions = {},
+): void {
   const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(dir, options.dirMode !== undefined ? { recursive: true, mode: options.dirMode } : { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(
+      tmpPath,
+      content,
+      options.fileMode !== undefined ? { encoding: "utf8", mode: options.fileMode } : "utf8",
+    );
     renameSync(tmpPath, filePath);
   } catch (error) {
     rmSync(tmpPath, { force: true });
     throw error;
   }
+}
+
+/**
+ * Atomically write a private (0o600) file inside a private (0o700) directory.
+ */
+export function writePrivateFileAtomic(filePath: string, content: string): void {
+  writeFileAtomic(filePath, content, { dirMode: 0o700, fileMode: 0o600 });
 }
 
 export function saveMcpSandboxConfig(configPath: string, config: McpSandboxConfigFile): void {
@@ -470,6 +544,8 @@ export function saveMcpSandboxConfig(configPath: string, config: McpSandboxConfi
     ...(config.srtCommand && config.srtCommand.length > 0 ? { srtCommand: config.srtCommand } : {}),
     ...(config.showBubble === false ? { showBubble: false } : {}),
     ...(config.showHeaderButton === false ? { showHeaderButton: false } : {}),
+    ...(config.blockRemoteByDefault ? { blockRemoteByDefault: true } : {}),
+    ...(config.blockAllByDefault ? { blockAllByDefault: true } : {}),
     template: config.template,
     servers: cleanServers,
   };
@@ -520,4 +596,17 @@ export function toSrtSettingsJson(
     ...(profile.allowPty ? { allowPty: true } : {}),
     ...(profile.enableWeakerNestedSandbox ? { enableWeakerNestedSandbox: true } : {}),
   };
+}
+
+export function isServerBlocked(
+  config: McpSandboxConfigFile,
+  name: string,
+  type: "local" | "remote",
+): boolean {
+  const entry = config.servers[name];
+  if (entry?.blocked === true) return true;
+  if (entry?.blocked === false) return false;
+  if (config.blockAllByDefault === true) return true;
+  if (type === "remote" && config.blockRemoteByDefault === true) return true;
+  return false;
 }

@@ -2,12 +2,15 @@
 
 One-click [`@bramvanoploo/sandbox-runtime`](https://www.npmjs.com/package/@bramvanoploo/sandbox-runtime) (`srt` fork with macOS, Linux, and Windows support) sandboxing for local MCP servers in [OpenCode](https://opencode.ai/) Desktop and TUI (v2 plugin API).
 
-## Companion Plugin
+## Companion Plugins
 
-`@bramvanoploo/opencode-mcp-sandbox` and [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-sandbox)) are **companion plugins** designed to be used together:
+`@bramvanoploo/opencode-mcp-sandbox`, [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-sandbox)), and [`@bramvanoploo/opencode-leak-guard`](https://github.com/bramvanoploo/opencode-leak-guard) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-leak-guard)) are **companion plugins** designed to be used together:
 
 - **[`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox)** sandboxes OpenCode's built-in file tools (`read`, `write`, `edit`, `patch`, `glob`, `grep`, `list`), `webfetch`, and `shell`/`bash` commands.
-- **`@bramvanoploo/opencode-mcp-sandbox`** (this plugin) sandboxes the **local MCP server processes** spawned by OpenCode — closing the gap that `opencode-sandbox` cannot intercept — while automatically skipping **remote** MCP servers (`http`/`sse`).
+- **[`@bramvanoploo/opencode-leak-guard`](https://github.com/bramvanoploo/opencode-leak-guard)** closes websearch, `webfetch` redirect, remote Git reference, push, and outbound LLM secret-leak channels.
+- **`@bramvanoploo/opencode-mcp-sandbox`** (this plugin) sandboxes the **local MCP server processes** spawned by OpenCode — closing the gap that `opencode-sandbox` cannot intercept — and lets you **block** or **uninstall** both local and remote (`http`/`sse`) MCP servers.
+
+You can check companion plugin status and install missing companions directly from **Settings → MCP Sandbox**.
 
 ## Prerequisites
 
@@ -83,3 +86,4 @@ npm run test:coverage
 - [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin) — OpenCode v2 plugin SDK
 - [`solid-js`](https://www.solidjs.com/) — reactive UI for the OpenCode Desktop settings interface
 - [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-sandbox)) — companion OS-level sandboxing plugin for OpenCode file tools, `webfetch`, and shell commands
+- [`@bramvanoploo/opencode-leak-guard`](https://github.com/bramvanoploo/opencode-leak-guard) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-leak-guard)) — companion egress and secret-leak guard plugin

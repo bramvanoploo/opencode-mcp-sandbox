@@ -39,6 +39,19 @@ export default defineTuiPlugin({
       return (await rpc.status({})) as McpSandboxStatusPayload;
     }
 
+    async function runAction(call: () => Promise<unknown>): Promise<void> {
+      const res = parseActionResult(await call());
+      showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
+    }
+
+    async function runActionSafe(call: () => Promise<unknown>): Promise<void> {
+      try {
+        await runAction(call);
+      } catch (error) {
+        showToast(context.ui.toast, "error", `Failed: ${formatRpcError(error)}`);
+      }
+    }
+
     async function editProfileInteractive(
       title: string,
       initial: SrtProfileConfig,
@@ -176,52 +189,92 @@ export default defineTuiPlugin({
     }
 
     async function openServerMenu(server: McpServerStatusItem): Promise<void> {
-      if (!server.sandboxable) {
-        await context.ui.dialog.alert({
-          title: `${server.name} (Remote MCP)`,
-          message: `Remote MCP servers (${server.url ?? "remote"}) run externally and cannot be sandboxed with srt.`,
-        });
-        return;
-      }
+      const blockOption: DialogSelectOption<string> = {
+        title: server.blocked ? "Unblock MCP server" : "Block MCP server",
+        value: "toggle-block",
+        description: server.blocked
+          ? "Allow OpenCode to load and run tools from this MCP server"
+          : "Remove from OpenCode and block all tool calls from this MCP server",
+      };
+      const uninstallOption: DialogSelectOption<string> = {
+        title: "Uninstall MCP server",
+        value: "uninstall",
+        description: "Remove this server from opencode.json / opencode.jsonc and clean up plugin data",
+      };
+
+      const options: DialogSelectOption<string>[] = server.sandboxable
+        ? [
+            {
+              title: server.sandboxEnabled ? "Disable srt sandbox" : "Enable srt sandbox",
+              value: "toggle",
+              description: "Toggle srt sandboxing and reload MCP server",
+            },
+            blockOption,
+            {
+              title: "Apply default template",
+              value: "apply-template",
+              description: "Overwrite this server's sandbox rules with the default template",
+            },
+            {
+              title: "Customize sandbox config",
+              value: "edit",
+              description: summarizeProfile(server.config),
+            },
+            {
+              title: "View generated srt settings JSON",
+              value: "view-json",
+              description: server.profilePath ?? "",
+            },
+            {
+              title: "View sandbox logs (allowed / blocked)",
+              value: "view-logs",
+              description: "Inspect recent sandboxed allow/block history for this server",
+            },
+            {
+              title: "Clear sandbox logs",
+              value: "clear-logs",
+              description: "Delete stored sandbox log files for this server",
+            },
+            uninstallOption,
+          ]
+        : [blockOption, uninstallOption];
+
+      const badge = server.blocked
+        ? "BLOCKED"
+        : server.sandboxable
+          ? server.sandboxEnabled
+            ? "SANDBOXED"
+            : "UNSANDBOXED"
+          : "REMOTE";
 
       const action = await context.ui.dialog.select<string>({
-        title: `MCP: ${server.name} [${server.sandboxEnabled ? "SANDBOXED" : "UNSANDBOXED"}]`,
-        placeholder: server.command ? server.command.join(" ") : "Select an action",
-        options: [
-          {
-            title: server.sandboxEnabled ? "Disable srt sandbox" : "Enable srt sandbox",
-            value: "toggle",
-            description: "Toggle srt sandboxing and reload MCP server",
-          },
-          {
-            title: "Apply default template",
-            value: "apply-template",
-            description: "Overwrite this server's sandbox rules with the default template",
-          },
-          {
-            title: "Customize sandbox config",
-            value: "edit",
-            description: summarizeProfile(server.config),
-          },
-          {
-            title: "View generated srt settings JSON",
-            value: "view-json",
-            description: server.profilePath ?? "",
-          },
-          {
-            title: "View sandbox logs (allowed / blocked)",
-            value: "view-logs",
-            description: "Inspect recent sandboxed allow/block history for this server",
-          },
-          {
-            title: "Clear sandbox logs",
-            value: "clear-logs",
-            description: "Delete stored sandbox log files for this server",
-          },
-        ],
+        title: `MCP: ${server.name} [${badge}]`,
+        placeholder: server.command
+          ? server.command.join(" ")
+          : (server.url ?? "Select an action"),
+        options,
       });
 
       if (!action) return;
+
+      if (action === "toggle-block") {
+        const res = parseActionResult(
+          await rpc.blockServer({ name: server.name, blocked: !server.blocked }),
+        );
+        showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
+        return;
+      }
+
+      if (action === "uninstall") {
+        const confirmed = await context.ui.dialog.confirm({
+          title: `Uninstall "${server.name}"?`,
+          message: `This will remove "${server.name}" from opencode.json / opencode.jsonc and delete its sandbox profile and logs.`,
+        });
+        if (!confirmed) return;
+        const res = parseActionResult(await rpc.uninstallServer({ name: server.name }));
+        showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
+        return;
+      }
 
       if (action === "toggle") {
         const res = parseActionResult(await rpc.toggleServer({ name: server.name }));
@@ -303,15 +356,45 @@ export default defineTuiPlugin({
           description: summarizeProfile(status.template),
         },
         {
+          title: "Block all MCP servers (block everything)",
+          value: "__block_all__",
+          category: "Blocking",
+          description: "Remove all local & remote MCP servers from OpenCode and block their tool calls",
+        },
+        {
+          title: "Unblock all MCP servers",
+          value: "__unblock_all__",
+          category: "Blocking",
+          description: "Allow all configured local & remote MCP servers",
+        },
+        ...(status.remoteCount > 0
+          ? [
+              {
+                title: "Block all remote MCP servers",
+                value: "__block_all_remote__",
+                category: "Blocking",
+                description: "Block all remote HTTP/SSE MCP servers and block new remote servers by default",
+              },
+              {
+                title: "Unblock all remote MCP servers",
+                value: "__unblock_all_remote__",
+                category: "Blocking",
+                description: "Allow remote HTTP/SSE MCP servers",
+              },
+            ]
+          : []),
+        {
           title: "Edit default template",
           value: "__edit_template__",
           category: "Template",
           description: summarizeProfile(status.template),
         },
         ...status.servers.map((server): DialogSelectOption<string> => ({
-          title: server.sandboxable
-            ? `${server.name} [${server.sandboxEnabled ? "SANDBOXED" : "UNSANDBOXED"}]`
-            : `${server.name} [REMOTE · cannot sandbox]`,
+          title: server.blocked
+            ? `${server.name} [BLOCKED]`
+            : server.sandboxable
+              ? `${server.name} [${server.sandboxEnabled ? "SANDBOXED" : "UNSANDBOXED"}]`
+              : `${server.name} [REMOTE · not sandboxed]`,
           value: `server:${server.name}`,
           category: server.sandboxable ? "Local MCP servers" : "Remote MCP servers",
           description: server.sandboxable
@@ -328,19 +411,18 @@ export default defineTuiPlugin({
 
       if (!picked) return;
 
-      if (picked === "__enable_all__") {
-        const res = parseActionResult(await rpc.enableAllLocal({}));
-        showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
-        return;
-      }
-      if (picked === "__disable_all__") {
-        const res = parseActionResult(await rpc.disableAllLocal({}));
-        showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
-        return;
-      }
-      if (picked === "__apply_template_all__") {
-        const res = parseActionResult(await rpc.applyTemplateToAll({}));
-        showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
+      const quickActions: Record<string, () => Promise<unknown>> = {
+        __enable_all__: () => rpc.enableAllLocal({}),
+        __disable_all__: () => rpc.disableAllLocal({}),
+        __apply_template_all__: () => rpc.applyTemplateToAll({}),
+        __block_all__: () => rpc.blockAll({}),
+        __unblock_all__: () => rpc.unblockAll({}),
+        __block_all_remote__: () => rpc.blockAllRemote({}),
+        __unblock_all_remote__: () => rpc.unblockAllRemote({}),
+      };
+      const quickAction = quickActions[picked];
+      if (quickAction) {
+        await runAction(quickAction);
         return;
       }
       if (picked === "__edit_template__") {
@@ -414,14 +496,7 @@ export default defineTuiPlugin({
           description: "Apply srt sandbox to all configured local MCP servers",
           group: "MCP Sandbox",
           palette: true,
-          run: async () => {
-            try {
-              const res = parseActionResult(await rpc.enableAllLocal({}));
-              showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
-            } catch (error) {
-              showToast(context.ui.toast, "error", `Failed: ${formatRpcError(error)}`);
-            }
-          },
+          run: () => runActionSafe(() => rpc.enableAllLocal({})),
         },
         {
           id: "mcp-sandbox.disable-all",
@@ -429,14 +504,7 @@ export default defineTuiPlugin({
           description: "Disable srt sandbox for all local MCP servers",
           group: "MCP Sandbox",
           palette: true,
-          run: async () => {
-            try {
-              const res = parseActionResult(await rpc.disableAllLocal({}));
-              showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
-            } catch (error) {
-              showToast(context.ui.toast, "error", `Failed: ${formatRpcError(error)}`);
-            }
-          },
+          run: () => runActionSafe(() => rpc.disableAllLocal({})),
         },
         {
           id: "mcp-sandbox.apply-template-all",
@@ -444,14 +512,7 @@ export default defineTuiPlugin({
           description: "Apply the pre-configured template to all local MCP servers",
           group: "MCP Sandbox",
           palette: true,
-          run: async () => {
-            try {
-              const res = parseActionResult(await rpc.applyTemplateToAll({}));
-              showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
-            } catch (error) {
-              showToast(context.ui.toast, "error", `Failed: ${formatRpcError(error)}`);
-            }
-          },
+          run: () => runActionSafe(() => rpc.applyTemplateToAll({})),
         },
         {
           id: "mcp-sandbox.edit-template",
@@ -469,6 +530,22 @@ export default defineTuiPlugin({
           },
         },
         {
+          id: "mcp-sandbox.block-all",
+          title: "MCP Sandbox: Block all MCP servers",
+          description: "Block all local and remote MCP servers and their tool calls",
+          group: "MCP Sandbox",
+          palette: true,
+          run: () => runActionSafe(() => rpc.blockAll({})),
+        },
+        {
+          id: "mcp-sandbox.unblock-all",
+          title: "MCP Sandbox: Unblock all MCP servers",
+          description: "Unblock all local and remote MCP servers",
+          group: "MCP Sandbox",
+          palette: true,
+          run: () => runActionSafe(() => rpc.unblockAll({})),
+        },
+        {
           id: "mcp-sandbox.status",
           title: "MCP Sandbox: Show status",
           description: "Show srt runtime and MCP server sandbox states",
@@ -483,17 +560,83 @@ export default defineTuiPlugin({
                 ...(status.configError ? [`Config error: ${status.configError}`] : []),
                 `Local servers: ${status.sandboxedCount}/${status.localCount} sandboxed`,
                 `Remote servers: ${status.remoteCount} (cannot be sandboxed)`,
+                `Blocked servers: ${status.blockedCount ?? 0} (block remote by default: ${status.blockRemoteByDefault ? "on" : "off"})`,
                 "",
+                ...(status.companions && status.companions.length > 0
+                  ? [
+                      "Companion Plugins:",
+                      ...status.companions.map((c) => {
+                        const state = c.failedError
+                          ? `FAILED (${c.failedError})`
+                          : c.pendingRestart
+                            ? "installed (restart OpenCode)"
+                            : c.installed
+                              ? "installed"
+                              : "NOT INSTALLED — strongly recommended";
+                        return `- ${c.title}: ${state}`;
+                      }),
+                      "",
+                    ]
+                  : []),
                 ...status.servers.map((s) =>
-                  s.sandboxable
-                    ? `- ${s.name} [local]: ${s.sandboxEnabled ? "SANDBOXED" : "unsandboxed"} (${s.runtimeStatus})`
-                    : `- ${s.name} [remote]: not sandboxable (${s.url ?? "remote"})`,
+                  s.blocked
+                    ? `- ${s.name} [${s.type}]: BLOCKED`
+                    : s.sandboxable
+                      ? `- ${s.name} [local]: ${s.sandboxEnabled ? "SANDBOXED" : "unsandboxed"} (${s.runtimeStatus})`
+                      : `- ${s.name} [remote]: allowed (${s.url ?? "remote"})`,
                 ),
               ];
               await context.ui.dialog.alert({
                 title: "MCP Sandbox Status",
                 message: lines.join("\n"),
               });
+            } catch (error) {
+              showToast(context.ui.toast, "error", `Failed: ${formatRpcError(error)}`);
+            }
+          },
+        },
+        {
+          id: "mcp-sandbox.install-companions",
+          title: "MCP Sandbox: Install companion plugins",
+          description: "Strongly recommended: install opencode-sandbox and opencode-leak-guard",
+          group: "MCP Sandbox",
+          palette: true,
+          run: async () => {
+            try {
+              const status = await fetchStatus();
+              const missing = (status.companions ?? []).filter((c) => !c.installed);
+              if (missing.length === 0) {
+                showToast(context.ui.toast, "success", "All companion plugins are already installed.");
+                return;
+              }
+              const choice = await context.ui.dialog.select<string>({
+                title: "Install Companion Plugins",
+                placeholder: "Choose a companion plugin to install",
+                options: [
+                  ...(missing.length > 1
+                    ? [
+                        {
+                          title: "Install both (opencode-sandbox + opencode-leak-guard)",
+                          value: "all",
+                          description:
+                            "Strongly recommended: adds built-in tool sandboxing and egress/secret leak protection.",
+                        },
+                      ]
+                    : []),
+                  ...missing.map((c) => ({
+                    title: `Install ${c.title} (${c.packageName})`,
+                    value: c.id,
+                    description: c.recommendation,
+                  })),
+                ],
+              });
+              if (!choice) return;
+              const res = parseActionResult(
+                await rpc.installCompanion({
+                  id: choice as "opencode-sandbox" | "opencode-leak-guard" | "all",
+                }),
+              );
+              showToast(context.ui.toast, res.ok ? "success" : "error", res.message);
             } catch (error) {
               showToast(context.ui.toast, "error", `Failed: ${formatRpcError(error)}`);
             }

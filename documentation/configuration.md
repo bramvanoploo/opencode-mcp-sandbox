@@ -8,13 +8,14 @@ Configuration and generated runtime files are stored under your OpenCode config 
 - **Generated `srt` profiles:** `~/.config/opencode/mcp-sandbox/profiles/<server>-<hash>.json`
 - **Bounded audit logs:** `~/.config/opencode/mcp-sandbox/logs/<server>-<hash>.jsonl`
 
-Your `opencode.json` `mcp` section is **never modified** on disk.
+Your `opencode.json` `mcp` section is **never modified** during normal sandboxing or blocking; it is only edited if you explicitly run **Uninstall** on a server (preserving JSONC comments and file permissions).
 
-## How Runtime Wrapping Works
+## How Runtime Wrapping & Blocking Work
 
 1. When OpenCode loads or reloads MCP servers, `ctx.mcp.transform` inspects each configured server.
-2. **Remote MCP servers** (`type: "remote"`) are skipped and never modified.
-3. For each enabled **local MCP server** (`type: "local"`), the plugin writes a dedicated `srt` settings JSON file and wraps its in-memory `command` via `mcp-log-wrapper.js`:
+2. Any **blocked** local or remote server (`blocked: true`, `blockAllByDefault: true`, or `blockRemoteByDefault: true` for remote servers) is removed from the in-memory MCP registry (`editor.remove(name)`), and any tool call targeting it is rejected in `tool.execute.before` (including nested `batch` calls).
+3. Unblocked **remote MCP servers** (`type: "remote"`) are skipped and never modified.
+4. For each enabled, unblocked **local MCP server** (`type: "local"`), the plugin writes a dedicated `srt` settings JSON file and wraps its in-memory `command` via `mcp-log-wrapper.js`:
 
 ```text
 node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<hash>.jsonl --name <server> -- \
@@ -32,6 +33,9 @@ node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<
   // Optional: show/hide the prompt bubble and header toggle button (both default to true)
   // "showBubble": true,
   // "showHeaderButton": true,
+  // Optional: block remote or all MCP servers by default (both default to false)
+  // "blockRemoteByDefault": false,
+  // "blockAllByDefault": false,
   "template": {
     "network": {
       "allowedDomains": [],
@@ -52,6 +56,8 @@ node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<
   "servers": {
     "filesystem": {
       "enabled": true,
+      // Optional per-server block override (true = blocked, false = explicitly unblocked)
+      // "blocked": false,
       "config": {
         "network": {
           "allowedDomains": [],
