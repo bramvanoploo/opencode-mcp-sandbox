@@ -4,7 +4,7 @@
 
 ## Fail-Closed Enforcement
 
-- **Unavailable `srt` runtime**: If an enabled local MCP server is configured to be sandboxed and `srt` cannot be resolved, `ctx.mcp.transform` sets `disabled: true` on that server rather than letting it run unsandboxed.
+- **Unavailable `srt` runtime**: If an enabled local MCP server is configured to be sandboxed and `srt` cannot be resolved, `ctx.mcp.transform` sets `disabled: true` on that server rather than letting it run unsandboxed, and RPC handlers refuse to enable sandboxing while `srt` is unavailable.
 - **Corrupted `mcp-sandbox.json` on startup**: If `mcp-sandbox.json` fails to parse or does not contain a JSON object at startup (with no prior `lastGoodConfig`), all local MCP servers are marked `disabled: true` and `status().configError` is surfaced in Desktop and TUI.
 - **Corrupted `mcp-sandbox.json` mid-session**: If `mcp-sandbox.json` becomes corrupted after a valid load, `lastGoodConfig` remains enforced and all mutating RPCs refuse to overwrite the broken file.
 

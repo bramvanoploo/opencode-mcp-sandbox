@@ -25,12 +25,13 @@ Open **Settings → MCP Sandbox**:
   - Load a built-in preset (`strict`, `workspace`, `networked-npm`) or customize individual fields and click **Save template**.
 - **Local MCP Servers**:
   - Displays each local server's live connection status (`connected`, `failed`, `disabled`, etc.) and whether it uses `Default template` or `Modified`.
-  - **Logs**: Expandable per-server log viewer with **All / Allowed / Blocked** filters, **Refresh**, and **Clear**.
-  - **Configure / Collapse**: Inline per-server editor with **Load default template**, **Preview srt JSON**, and **Save & reload MCP** (unsaved edits are preserved across background status refreshes).
-  - **Apply template**: Resets that server back to the default template.
-  - **Switch**: Enables or disables `srt` sandboxing for that server.
+  - **Logs**: Expandable, scrollable per-server log viewer with keyword search, **All / Allowed / Blocked** filters, **Refresh**, and **Clear**.
+  - **Configure / Collapse**: Inline per-server editor with **Preview srt JSON** (shows user rules JSON; mandatory protected paths are added on write) and **Apply template** (saves the server's customized rules and reloads MCP; unsaved edits are preserved across background status refreshes).
+  - **Switch**: Enables or disables `srt` sandboxing for that server (disabled when `srt` is unavailable).
 - **Remote MCP Servers**:
   - Separate section below local servers, collapsed by default behind **Show / Hide**, listing remote HTTP/SSE servers as non-sandboxable.
+- **Links**:
+  - Quick links to the GitHub repository and issue tracker.
 
 ### Desktop Command Palette
 

@@ -101,6 +101,30 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         return next;
       };
 
+      const SRT_UNAVAILABLE_MSG =
+        "srt CLI is unavailable. Install @bramvanoploo/sandbox-runtime or add srt to PATH.";
+
+      const readServerInput = (raw: unknown) => {
+        const input = isRecord(raw) ? raw : {};
+        return { input, name: typeof input.name === "string" ? input.name : "" };
+      };
+
+      const mutateServers = (
+        fn: (cfg: McpSandboxConfigFile, runner: SrtRunnerInfo) => string | { ok: false; message: string },
+      ) =>
+        withConfigLock(async () => {
+          const { config: cfg, parseError } = loadConfigState();
+          if (parseError) {
+            return reloadAndBuildResult(parseError, false);
+          }
+          const result = fn(cfg, getRunner(cfg));
+          if (typeof result !== "string") {
+            return reloadAndBuildResult(result.message, false);
+          }
+          saveMcpSandboxConfig(paths.configPath, cfg);
+          return reloadAndBuildResult(result);
+        });
+
       const requireLocalServer = (name: string): string | undefined => {
         if (!name) return "Missing MCP server name.";
         const info = discovered.get(name);
@@ -300,52 +324,31 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         },
 
         toggleServer(rawInput) {
-          return withConfigLock(async () => {
-            const input = isRecord(rawInput) ? rawInput : {};
-            const name = typeof input.name === "string" ? input.name : "";
+          const { input, name } = readServerInput(rawInput);
+          return mutateServers((cfg, runner) => {
             const err = requireLocalServer(name);
-            if (err) {
-              return reloadAndBuildResult(err, false);
-            }
-
-            const { config: cfg, parseError } = loadConfigState();
-            if (parseError) {
-              return reloadAndBuildResult(parseError, false);
-            }
+            if (err) return { ok: false, message: err };
 
             const existing = cfg.servers[name];
             const nextEnabled =
               typeof input.enabled === "boolean" ? input.enabled : !(existing?.enabled === true);
+            if (nextEnabled && !runner.available) {
+              return { ok: false, message: SRT_UNAVAILABLE_MSG };
+            }
             const profile = existing ? cloneProfile(existing.config) : cloneProfile(cfg.template);
 
-            cfg.servers[name] = {
-              enabled: nextEnabled,
-              config: profile,
-            };
-
+            cfg.servers[name] = { enabled: nextEnabled, config: profile };
             if (nextEnabled) {
               writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
             }
-            saveMcpSandboxConfig(paths.configPath, cfg);
-
-            return reloadAndBuildResult(
-              `${nextEnabled ? "Enabled" : "Disabled"} srt sandbox for "${name}".`,
-            );
+            return `${nextEnabled ? "Enabled" : "Disabled"} srt sandbox for "${name}".`;
           });
         },
 
         enableAllLocal() {
-          return withConfigLock(async () => {
-            const { config: cfg, parseError } = loadConfigState();
-            if (parseError) {
-              return reloadAndBuildResult(parseError, false);
-            }
-            const runner = getRunner(cfg);
+          return mutateServers((cfg, runner) => {
             if (!runner.available) {
-              return reloadAndBuildResult(
-                "srt CLI is unavailable. Install @bramvanoploo/sandbox-runtime or add srt to PATH.",
-                false,
-              );
+              return { ok: false, message: SRT_UNAVAILABLE_MSG };
             }
 
             let enabledCount = 0;
@@ -362,20 +365,13 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               enabledCount++;
             }
 
-            saveMcpSandboxConfig(paths.configPath, cfg);
             const remoteNote = skippedRemote > 0 ? ` (${skippedRemote} remote skipped)` : "";
-            return reloadAndBuildResult(
-              `Enabled srt sandbox for ${enabledCount} local MCP server(s)${remoteNote}.`,
-            );
+            return `Enabled srt sandbox for ${enabledCount} local MCP server(s)${remoteNote}.`;
           });
         },
 
         disableAllLocal() {
-          return withConfigLock(async () => {
-            const { config: cfg, parseError } = loadConfigState();
-            if (parseError) {
-              return reloadAndBuildResult(parseError, false);
-            }
+          return mutateServers((cfg) => {
             let disabledCount = 0;
             for (const [name, entry] of Object.entries(cfg.servers)) {
               if (discovered.get(name)?.type === "remote") continue;
@@ -384,56 +380,36 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
                 disabledCount++;
               }
             }
-            saveMcpSandboxConfig(paths.configPath, cfg);
-            return reloadAndBuildResult(
-              `Disabled srt sandbox for ${disabledCount} local MCP server(s).`,
-            );
+            return `Disabled srt sandbox for ${disabledCount} local MCP server(s).`;
           });
         },
 
         applyTemplateToServer(rawInput) {
-          return withConfigLock(async () => {
-            const input = isRecord(rawInput) ? rawInput : {};
-            const name = typeof input.name === "string" ? input.name : "";
+          const { input, name } = readServerInput(rawInput);
+          return mutateServers((cfg, runner) => {
             const err = requireLocalServer(name);
-            if (err) {
-              return reloadAndBuildResult(err, false);
-            }
-
-            const { config: cfg, parseError } = loadConfigState();
-            if (parseError) {
-              return reloadAndBuildResult(parseError, false);
-            }
+            if (err) return { ok: false, message: err };
 
             const existing = cfg.servers[name];
             const nextEnabled =
-              typeof input.enable === "boolean" ? input.enable : (existing?.enabled ?? true);
+              typeof input.enable === "boolean" ? input.enable : (existing?.enabled ?? false);
+            if (nextEnabled && !runner.available) {
+              return { ok: false, message: SRT_UNAVAILABLE_MSG };
+            }
             const profile = cloneProfile(cfg.template);
-            cfg.servers[name] = {
-              enabled: nextEnabled,
-              config: profile,
-            };
+            cfg.servers[name] = { enabled: nextEnabled, config: profile };
 
             if (nextEnabled) {
               writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
             }
-            saveMcpSandboxConfig(paths.configPath, cfg);
-
-            return reloadAndBuildResult(
-              `Applied template to "${name}"${nextEnabled ? " and enabled sandbox" : ""}.`,
-            );
+            return `Applied template to "${name}"${nextEnabled ? " and enabled sandbox" : ""}.`;
           });
         },
 
         applyTemplateToAll(rawInput) {
-          return withConfigLock(async () => {
-            const input = isRecord(rawInput) ? rawInput : {};
-            const { config: cfg, parseError } = loadConfigState();
-            if (parseError) {
-              return reloadAndBuildResult(parseError, false);
-            }
-
-            let count = 0;
+          const { input } = readServerInput(rawInput);
+          return mutateServers((cfg, runner) => {
+            const updates: Array<{ name: string; enabled: boolean; profile: SrtProfileConfig }> = [];
             let skippedRemote = 0;
 
             for (const [name, info] of discovered.entries()) {
@@ -443,23 +419,26 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               }
               const existing = cfg.servers[name];
               const nextEnabled =
-                typeof input.enable === "boolean" ? input.enable : (existing?.enabled ?? true);
-              const profile = cloneProfile(cfg.template);
-              cfg.servers[name] = {
-                enabled: nextEnabled,
-                config: profile,
-              };
-              if (nextEnabled) {
-                writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
+                typeof input.enable === "boolean" ? input.enable : (existing?.enabled ?? false);
+              if (nextEnabled && !runner.available) {
+                return { ok: false, message: SRT_UNAVAILABLE_MSG };
               }
-              count++;
+              updates.push({
+                name,
+                enabled: nextEnabled,
+                profile: cloneProfile(cfg.template),
+              });
             }
 
-            saveMcpSandboxConfig(paths.configPath, cfg);
+            for (const { name, enabled, profile } of updates) {
+              cfg.servers[name] = { enabled, config: profile };
+              if (enabled) {
+                writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
+              }
+            }
+
             const remoteNote = skippedRemote > 0 ? ` (${skippedRemote} remote skipped)` : "";
-            return reloadAndBuildResult(
-              `Applied template to ${count} local MCP server(s)${remoteNote}.`,
-            );
+            return `Applied template to ${updates.length} local MCP server(s)${remoteNote}.`;
           });
         },
 
@@ -522,34 +501,24 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         },
 
         updateServerConfig(rawInput) {
-          return withConfigLock(async () => {
-            const input = isRecord(rawInput) ? rawInput : {};
-            const name = typeof input.name === "string" ? input.name : "";
+          const { input, name } = readServerInput(rawInput);
+          return mutateServers((cfg, runner) => {
             const err = requireLocalServer(name);
-            if (err) {
-              return reloadAndBuildResult(err, false);
-            }
-
-            const { config: cfg, parseError } = loadConfigState();
-            if (parseError) {
-              return reloadAndBuildResult(parseError, false);
-            }
+            if (err) return { ok: false, message: err };
 
             const existing = cfg.servers[name];
             const nextEnabled =
-              typeof input.enabled === "boolean" ? input.enabled : (existing?.enabled ?? true);
+              typeof input.enabled === "boolean" ? input.enabled : (existing?.enabled ?? false);
+            if (nextEnabled && !runner.available) {
+              return { ok: false, message: SRT_UNAVAILABLE_MSG };
+            }
             const nextProfile = normalizeProfile(input.config, cfg.template);
 
-            cfg.servers[name] = {
-              enabled: nextEnabled,
-              config: nextProfile,
-            };
+            cfg.servers[name] = { enabled: nextEnabled, config: nextProfile };
             if (nextEnabled) {
               writeServerProfileFile(paths.profilesDir, name, nextProfile, mandatoryDenyWrite);
             }
-            saveMcpSandboxConfig(paths.configPath, cfg);
-
-            return reloadAndBuildResult(`Updated sandbox configuration for "${name}".`);
+            return `Updated sandbox configuration for "${name}".`;
           });
         },
 

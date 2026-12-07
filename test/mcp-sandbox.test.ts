@@ -758,6 +758,18 @@ describe("createMcpSandboxPlugin", () => {
     const ensured = await freshHarness.getHandlers().ensureConfigFile!({}, {});
     assert.equal(ensured.ok, true);
     assert.equal(existsSync(ensured.path), true);
+
+    // Saving config or applying template without explicit enable keeps new server unsandboxed
+    const freshHandlers = freshHarness.getHandlers();
+    const saveWithoutEnable = await freshHandlers.updateServerConfig!(
+      { name: "filesystem", config: createDefaultTemplate() },
+      {},
+    );
+    assert.equal(saveWithoutEnable.ok, true);
+    assert.equal(saveWithoutEnable.status.servers[0]?.sandboxEnabled, false);
+    const applyWithoutEnable = await freshHandlers.applyTemplateToAll!({}, {});
+    assert.equal(applyWithoutEnable.ok, true);
+    assert.equal(applyWithoutEnable.status.servers[0]?.sandboxEnabled, false);
     if (typeof freshCleanup === "function") await freshCleanup();
 
     // Reload MCPs explicitly
@@ -812,9 +824,21 @@ describe("createMcpSandboxPlugin", () => {
 
     const enableAll = await handlers.enableAllLocal!({}, {});
     assert.equal(enableAll.ok, false);
+    assert.equal((await handlers.toggleServer!({ name: "filesystem", enabled: true }, {})).ok, false);
+    assert.equal((await handlers.applyTemplateToServer!({ name: "filesystem", enable: true }, {})).ok, false);
+    assert.equal((await handlers.applyTemplateToAll!({ enable: true }, {})).ok, false);
+    assert.equal(
+      (await handlers.updateServerConfig!({ name: "filesystem", config: createDefaultTemplate(), enabled: true }, {})).ok,
+      false,
+    );
+    const beforeDiskEnable = harness.runTransform();
+    assert.equal(beforeDiskEnable.filesystem.disabled, undefined);
 
-    // Fail-closed: when runner is unavailable and server has enabled: true, transform disables it
-    await handlers.toggleServer!({ name: "filesystem", enabled: true }, {});
+    // Fail-closed: when runner is unavailable and config on disk has enabled: true, transform disables it
+    saveMcpSandboxConfig(status.configPath, {
+      template: createDefaultTemplate(),
+      servers: { filesystem: { enabled: true, config: createDefaultTemplate() } },
+    });
     const transformed = harness.runTransform();
     assert.deepEqual(transformed.filesystem.command, ["npx", "fs"]);
     assert.equal(transformed.filesystem.disabled, true);

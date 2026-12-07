@@ -537,9 +537,12 @@ export default Plugin.define({
       );
     };
 
-    const LocalServerRow = (props: { server: McpServerStatusItem; isFirst: boolean }) => {
+    const LocalServerRow = (props: { name: string; isFirst: boolean }) => {
+      const server = () => localServers().find((s) => s.name === props.name);
       const [expanded, setExpanded] = createSignal(false);
-      const [draft, setDraft] = createSignal<SrtProfileConfig>(cloneProfile(props.server.config));
+      const [draft, setDraft] = createSignal<SrtProfileConfig>(
+        cloneProfile(server()?.config ?? status().template),
+      );
       const [dirty, setDirty] = createSignal(false);
       const [showJson, setShowJson] = createSignal(false);
       const [logsExpanded, setLogsExpanded] = createSignal(false);
@@ -548,158 +551,169 @@ export default Plugin.define({
       const [logQuery, setLogQuery] = createSignal("");
 
       createEffect(() => {
-        const latest = props.server.config;
-        if (!dirty()) {
+        const latest = server()?.config;
+        if (latest && !dirty()) {
           setDraft(cloneProfile(latest));
         }
       });
 
-      const isDefault = () => !dirty() && profilesEqual(props.server.config, status().template);
+      const isDefault = () => {
+        const current = server();
+        return Boolean(current && !dirty() && profilesEqual(current.config, status().template));
+      };
 
       const loadLogs = async (filter: SandboxLogFilter = logFilter()) => {
         try {
           const raw = await rpc().getServerLogs(
-            { name: props.server.name, filter, limit: 150 },
+            { name: props.name, filter, limit: 150 },
             rpcOptions(),
           );
           if (ctx.signal.aborted || !isRecord(raw)) return;
           setLogs(raw as unknown as ServerLogsPayload);
         } catch (error) {
-          showToast("error", `Failed to load logs for ${props.server.name}: ${formatRpcError(error)}`);
+          showToast("error", `Failed to load logs for ${props.name}: ${formatRpcError(error)}`);
         }
       };
 
       const clearLogs = async () => {
         try {
-          const raw = await rpc().clearServerLogs({ name: props.server.name }, rpcOptions());
+          const raw = await rpc().clearServerLogs({ name: props.name }, rpcOptions());
           if (ctx.signal.aborted) return;
           const msg = isRecord(raw) && typeof raw.message === "string" ? raw.message : "Logs cleared";
           showToast("success", msg);
           await loadLogs();
         } catch (error) {
-          showToast("error", `Failed to clear logs for ${props.server.name}: ${formatRpcError(error)}`);
+          showToast("error", `Failed to clear logs for ${props.name}: ${formatRpcError(error)}`);
         }
       };
 
       return (
-        <>
-          <ctx.ui.SettingsRow
-            id={props.isFirst ? "servers" : undefined}
-            title={`${props.server.name} · ${isDefault() ? "Default template" : "Modified"}`}
-            description={`${props.server.command ? props.server.command.join(" ") : "local command"} · ${props.server.runtimeStatus}`}
-          >
-            <div style={{ display: "flex", gap: "8px", "align-items": "center" }}>
-              <ctx.ui.Button
-                variant="neutral"
-                size="small"
-                icon={logsExpanded() ? "chevron-down" : "console"}
-                disabled={busy()}
-                onClick={() => {
-                  const next = !logsExpanded();
-                  setLogsExpanded(next);
-                  if (next) {
-                    setExpanded(false);
-                    void loadLogs();
-                  }
-                }}
+        <Show when={server()}>
+          {(current) => (
+            <>
+              <ctx.ui.SettingsRow
+                id={props.isFirst ? "servers" : undefined}
+                title={`${props.name} · ${isDefault() ? "Default template" : "Modified"}`}
+                description={`${current().command ? current().command!.join(" ") : "local command"} · ${current().runtimeStatus}`}
               >
-                Logs
-              </ctx.ui.Button>
-              <ctx.ui.Button
-                variant="neutral"
-                size="small"
-                icon={expanded() ? "chevron-down" : "chevron-right"}
-                disabled={busy()}
-                onClick={() => {
-                  const next = !expanded();
-                  setExpanded(next);
-                  if (next) setLogsExpanded(false);
-                }}
-              >
-                {expanded() ? "Collapse" : "Configure"}
-              </ctx.ui.Button>
-              <ctx.ui.Switch
-                label={`Sandbox ${props.server.name}`}
-                hideLabel
-                checked={props.server.sandboxEnabled}
-                disabled={busy() || !status().srtAvailable}
-                onChange={(checked) => {
-                  void runAction(`toggle ${props.server.name}`, () =>
-                    rpc().toggleServer({ name: props.server.name, enabled: checked }, rpcOptions()),
-                  ).then((ok) => {
-                    if (ok && logsExpanded()) void loadLogs();
-                  });
-                }}
-              />
-            </div>
-          </ctx.ui.SettingsRow>
-          <Show when={expanded()}>
-            <ProfileEditor
-              profile={draft()}
-              onChange={(next) => {
-                setDirty(true);
-                setDraft(next);
-              }}
-            />
-            <ctx.ui.SettingsRow
-              title={`Actions for ${props.server.name}`}
-              description="Apply this server's customized rules and reload MCP, or preview the generated srt JSON."
-            >
-              <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
-                <ctx.ui.Button
-                  variant="neutral"
-                  size="small"
-                  onClick={() => setShowJson((prev) => !prev)}
-                >
-                  {showJson() ? "Hide srt JSON" : "Preview srt JSON"}
-                </ctx.ui.Button>
-                <ctx.ui.Button
-                  variant="contrast"
-                  size="small"
-                  disabled={busy()}
-                  onClick={() => {
-                    void runAction(`apply template for ${props.server.name}`, () =>
-                      rpc().updateServerConfig(
-                        { name: props.server.name, config: draft() },
-                        rpcOptions(),
-                      ),
-                    ).then((ok) => {
-                      if (ok) {
-                        setDirty(false);
-                        if (logsExpanded()) void loadLogs();
+                <div style={{ display: "flex", gap: "8px", "align-items": "center" }}>
+                  <ctx.ui.Button
+                    variant="neutral"
+                    size="small"
+                    icon={logsExpanded() ? "chevron-down" : "console"}
+                    disabled={busy()}
+                    onClick={() => {
+                      const next = !logsExpanded();
+                      setLogsExpanded(next);
+                      if (next) {
+                        setExpanded(false);
+                        void loadLogs();
                       }
-                    });
+                    }}
+                  >
+                    Logs
+                  </ctx.ui.Button>
+                  <ctx.ui.Button
+                    variant="neutral"
+                    size="small"
+                    icon={expanded() ? "chevron-down" : "chevron-right"}
+                    disabled={busy()}
+                    onClick={() => {
+                      const next = !expanded();
+                      setExpanded(next);
+                      if (next) setLogsExpanded(false);
+                    }}
+                  >
+                    {expanded() ? "Collapse" : "Configure"}
+                  </ctx.ui.Button>
+                  <ctx.ui.Switch
+                    label={`Sandbox ${props.name}`}
+                    hideLabel
+                    checked={current().sandboxEnabled}
+                    disabled={busy() || !status().srtAvailable}
+                    onChange={(checked) => {
+                      void runAction(`toggle ${props.name}`, () =>
+                        rpc().toggleServer({ name: props.name, enabled: checked }, rpcOptions()),
+                      ).then((ok) => {
+                        if (ok && logsExpanded()) void loadLogs();
+                      });
+                    }}
+                  />
+                </div>
+              </ctx.ui.SettingsRow>
+              <Show when={expanded()}>
+                <ProfileEditor
+                  profile={draft()}
+                  onChange={(next) => {
+                    setDirty(true);
+                    setDraft(next);
                   }}
-                >
-                  Apply template
-                </ctx.ui.Button>
-              </div>
-            </ctx.ui.SettingsRow>
-            <Show when={showJson()}>
-              <div style={{ padding: "8px 16px" }}>
-                <ctx.ui.Code
-                  language="json"
-                  content={JSON.stringify(toSrtSettingsJson(draft()), null, 2)}
                 />
-              </div>
-            </Show>
-          </Show>
-          <Show when={logsExpanded()}>
-            <ServerLogsPanel
-              serverName={props.server.name}
-              logs={logs()}
-              filter={logFilter()}
-              query={logQuery()}
-              onFilterChange={(next) => {
-                setLogFilter(next);
-                void loadLogs(next);
-              }}
-              onQueryChange={setLogQuery}
-              onRefresh={() => void loadLogs()}
-              onClear={() => void clearLogs()}
-            />
-          </Show>
-        </>
+                <ctx.ui.SettingsRow
+                  title={`Actions for ${props.name}`}
+                  description="Save this server's customized rules and reload MCP, or preview the user rules JSON (mandatory protected paths are added on write)."
+                >
+                  <div style={{ display: "flex", gap: "8px", "flex-wrap": "wrap" }}>
+                    <ctx.ui.Button
+                      variant="neutral"
+                      size="small"
+                      onClick={() => setShowJson((prev) => !prev)}
+                    >
+                      {showJson() ? "Hide srt JSON" : "Preview srt JSON"}
+                    </ctx.ui.Button>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() => {
+                        void runAction(`apply template for ${props.name}`, () =>
+                          rpc().updateServerConfig(
+                            {
+                              name: props.name,
+                              config: draft(),
+                              enabled: current().sandboxEnabled,
+                            },
+                            rpcOptions(),
+                          ),
+                        ).then((ok) => {
+                          if (ok) {
+                            setDirty(false);
+                            if (logsExpanded()) void loadLogs();
+                          }
+                        });
+                      }}
+                    >
+                      Apply template
+                    </ctx.ui.Button>
+                  </div>
+                </ctx.ui.SettingsRow>
+                <Show when={showJson()}>
+                  <div style={{ padding: "8px 16px" }}>
+                    <ctx.ui.Code
+                      language="json"
+                      content={JSON.stringify(toSrtSettingsJson(draft()), null, 2)}
+                    />
+                  </div>
+                </Show>
+              </Show>
+              <Show when={logsExpanded()}>
+                <ServerLogsPanel
+                  serverName={props.name}
+                  logs={logs()}
+                  filter={logFilter()}
+                  query={logQuery()}
+                  onFilterChange={(next) => {
+                    setLogFilter(next);
+                    void loadLogs(next);
+                  }}
+                  onQueryChange={setLogQuery}
+                  onRefresh={() => void loadLogs()}
+                  onClear={() => void clearLogs()}
+                />
+              </Show>
+            </>
+          )}
+        </Show>
       );
     };
 
@@ -928,8 +942,8 @@ export default Plugin.define({
                 />
               }
             >
-              <For each={localServers()}>
-                {(server, idx) => <LocalServerRow server={server} isFirst={idx() === 0} />}
+              <For each={localServers().map((s) => s.name)}>
+                {(name, idx) => <LocalServerRow name={name} isFirst={idx() === 0} />}
               </For>
             </Show>
           </ctx.ui.SettingsSection>
