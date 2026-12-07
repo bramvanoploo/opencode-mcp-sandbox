@@ -153,6 +153,23 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         return undefined;
       };
 
+      const writeServerEntry = (
+        cfg: McpSandboxConfigFile,
+        name: string,
+        enabled: boolean,
+        profile: SrtProfileConfig,
+      ) => {
+        const existing = cfg.servers[name];
+        cfg.servers[name] = {
+          enabled,
+          ...(typeof existing?.blocked === "boolean" ? { blocked: existing.blocked } : {}),
+          config: profile,
+        };
+        if (enabled) {
+          writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
+        }
+      };
+
       const setServersBlocked = (
         cfg: McpSandboxConfigFile,
         options: {
@@ -521,10 +538,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             }
             const profile = existing ? cloneProfile(existing.config) : cloneProfile(cfg.template);
 
-            cfg.servers[name] = { enabled: nextEnabled, config: profile };
-            if (nextEnabled) {
-              writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
-            }
+            writeServerEntry(cfg, name, nextEnabled, profile);
             return `${nextEnabled ? "Enabled" : "Disabled"} srt sandbox for "${name}".`;
           });
         },
@@ -544,8 +558,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               }
               const existing = cfg.servers[name];
               const profile = existing ? cloneProfile(existing.config) : cloneProfile(cfg.template);
-              cfg.servers[name] = { enabled: true, config: profile };
-              writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
+              writeServerEntry(cfg, name, true, profile);
               enabledCount++;
             }
 
@@ -581,11 +594,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               return { ok: false, message: SRT_UNAVAILABLE_MSG };
             }
             const profile = cloneProfile(cfg.template);
-            cfg.servers[name] = { enabled: nextEnabled, config: profile };
-
-            if (nextEnabled) {
-              writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
-            }
+            writeServerEntry(cfg, name, nextEnabled, profile);
             return `Applied template to "${name}"${nextEnabled ? " and enabled sandbox" : ""}.`;
           });
         },
@@ -615,10 +624,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             }
 
             for (const { name, enabled, profile } of updates) {
-              cfg.servers[name] = { enabled, config: profile };
-              if (enabled) {
-                writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
-              }
+              writeServerEntry(cfg, name, enabled, profile);
             }
 
             const remoteNote = skippedRemote > 0 ? ` (${skippedRemote} remote skipped)` : "";
@@ -804,11 +810,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               return { ok: false, message: SRT_UNAVAILABLE_MSG };
             }
             const nextProfile = normalizeProfile(input.config, cfg.template);
-
-            cfg.servers[name] = { enabled: nextEnabled, config: nextProfile };
-            if (nextEnabled) {
-              writeServerProfileFile(paths.profilesDir, name, nextProfile, mandatoryDenyWrite);
-            }
+            writeServerEntry(cfg, name, nextEnabled, nextProfile);
             return `Updated sandbox configuration for "${name}".`;
           });
         },

@@ -22,7 +22,7 @@ node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<
   <srt-runner> --settings ~/.config/opencode/mcp-sandbox/profiles/<server>-<hash>.json -- <original command...>
 ```
 
-4. Toggling sandboxing off or removing the plugin calls `ctx.mcp.reload()`, immediately restoring the original unwrapped command.
+5. Toggling sandboxing off or removing the plugin calls `ctx.mcp.reload()`, immediately restoring the original unwrapped command.
 
 ## `mcp-sandbox.json` Structure
 

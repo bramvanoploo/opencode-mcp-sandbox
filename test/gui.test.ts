@@ -30,6 +30,7 @@ function createMockUi(rendered?: Array<{ ui: string; props: Record<string, unkno
     SettingsSection: uiComp("SettingsSection"),
     SettingsRow: uiComp("SettingsRow"),
     Button: uiComp("Button"),
+    Icon: uiComp("Icon"),
     IconButton: uiComp("IconButton"),
     Tooltip: uiComp("Tooltip"),
     Switch: uiComp("Switch"),
@@ -308,19 +309,26 @@ describe("gui bundle", () => {
       assert.equal(addedSettingsPages[0]?.title, "MCP Sandbox");
       assert.equal(addedCommands.length, 3);
 
-      // Render SettingsPage and find the "Open mcp-sandbox.json" button handler
+      // Render SettingsPage and verify unified local/remote sections, tooltips, and controls
       const tree = JSON.stringify(addedSettingsPages[0]!.render());
       assert.ok(tree.includes("MCP Sandbox"));
-      assert.ok(renderedUi.some((c) => c.ui === "Tooltip" && c.props.value === "Block"));
-      assert.ok(renderedUi.some((c) => c.ui === "Tooltip" && c.props.value === "Uninstall"));
+      assert.ok(tree.includes("Local MCP Servers (1)"));
+      assert.ok(tree.includes("Remote MCP Servers (1)"));
+      assert.ok(tree.includes("Default Sandbox Rules"));
+      assert.ok(tree.includes("Display & Controls"));
       assert.ok(
         renderedUi.some(
-          (c) => c.ui === "IconButton" && c.props.icon === "circle-ban-sign" && c.props.label === "Block",
+          (c) => c.ui === "Tooltip" && c.props.value === "Uninstall server from opencode.json",
         ),
       );
       assert.ok(
         renderedUi.some(
           (c) => c.ui === "IconButton" && c.props.icon === "trash" && c.props.label === "Uninstall",
+        ),
+      );
+      assert.ok(
+        renderedUi.some(
+          (c) => c.ui === "Button" && c.props.children === "Open mcp-sandbox.json",
         ),
       );
 
@@ -550,7 +558,7 @@ describe("gui bundle", () => {
       assert.equal(unavailPill.label, "MCP Sandbox unavailable");
       assert.equal(unavailPill.tone, "danger");
       const fsRow = unavailPill.rows?.find((r) => r.id === "toggle:fs");
-      assert.equal(fsRow?.detail, "srt unavailable");
+      assert.equal(fsRow?.detail, "Sandbox unavailable");
       assert.equal(fsRow?.run, undefined);
       const unavailHeader = titlebar()!;
       unavailHeader.run?.();
@@ -709,9 +717,15 @@ describe("gui bundle", () => {
       const pill = addedPills[0]!;
       const titlebar = addedTitlebarItems[0]!;
 
-      // Initial state: 0/2 sandboxed
+      // Initial state: 0/2 sandboxed, 1 unblocked remote -> hero badge is "Unprotected"
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (off)");
       assert.equal(titlebar()?.label, "MCP 0/2");
+      const initialTree = JSON.stringify(addedSettingsPages[0]!.render());
+      assert.ok(initialTree.includes("\"Unprotected\""));
+      assert.ok(!initialTree.includes("\"Partially protected\""));
+      assert.ok(initialTree.includes("Local MCP Servers (2)"));
+      assert.ok(initialTree.includes("Remote MCP Servers (1)"));
+      assert.ok(initialTree.includes("Block new remote servers automatically"));
 
       // Toggle one local server from the ComposerPill
       const fsRow = pill.show({ session: { directory: "/tmp" }, screen: {} })?.rows?.find((r) => r.id === "toggle:fs");
@@ -720,6 +734,7 @@ describe("gui bundle", () => {
 
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (1/2)");
       assert.equal(titlebar()?.label, "MCP 1/2");
+      assert.ok(JSON.stringify(addedSettingsPages[0]!.render()).includes("\"Partially protected\""));
       const afterOne = runTransform();
       assert.ok((afterOne.fs!.command as string[]).includes("srt"));
       assert.deepEqual(afterOne.git!.command, ["npx", "-y", "git-server"]);
