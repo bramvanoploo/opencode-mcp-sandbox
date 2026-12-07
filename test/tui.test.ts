@@ -13,6 +13,8 @@ function makeStatus(overrides: Partial<McpSandboxStatusPayload> = {}): McpSandbo
     srtCommand: ["node", "cli.js"],
     configPath: "/tmp/mcp-sandbox.json",
     profilesDir: "/tmp/profiles",
+    showBubble: true,
+    showHeaderButton: true,
     template,
     servers: [
       {

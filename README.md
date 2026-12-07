@@ -1,6 +1,6 @@
 # @bramvanoploo/opencode-mcp-sandbox
 
-One-click [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) (`srt` fork with macOS, Linux, and Windows support) sandboxing for local MCP servers in [OpenCode](https://opencode.ai/) Desktop and TUI (v2 plugin API).
+One-click [`@bramvanoploo/sandbox-runtime`](https://www.npmjs.com/package/@bramvanoploo/sandbox-runtime) (`srt` fork with macOS, Linux, and Windows support) sandboxing for local MCP servers in [OpenCode](https://opencode.ai/) Desktop and TUI (v2 plugin API).
 
 ## Companion Plugin
 
@@ -11,7 +11,7 @@ One-click [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/
 
 ## Prerequisites
 
-- **Node.js** (used to run the bundled `@carderne/sandbox-runtime` CLI)
+- **Node.js** (used to run the bundled `@bramvanoploo/sandbox-runtime` CLI)
 - On **Linux**: `bubblewrap` (`bwrap`), `socat`, and `ripgrep` (`rg`)
 - On **macOS**: uses built-in `sandbox-exec`
 - On **Windows**: run `npx srt windows-install` once (one UAC prompt) to provision the `srt-sandbox` user account and WFP filters
@@ -65,7 +65,7 @@ Then add `/path/to/opencode-mcp-sandbox` to `"plugins"` in `~/.config/opencode/o
 ## Documentation
 
 - [Configuration & Presets](./documentation/configuration.md) — `mcp-sandbox.json`, JSONC support, built-in presets (`strict`, `workspace`, `networked-npm`), `srtCommand`, and in-memory `ctx.mcp.transform` wrapping.
-- [Desktop UI & TUI Commands](./documentation/desktop-and-tui.md) — **Settings → MCP Sandbox** (collapsible template, per-server inline editor, `Default template` / `Modified` badges, log viewer, collapsed remote servers) and TUI Command Palette actions.
+- [Desktop UI & TUI Commands](./documentation/desktop-and-tui.md) — **Settings → MCP Sandbox**, the **prompt bubble** for per-server toggling, the **header toggle button** for bulk toggling, and TUI Command Palette actions.
 - [Bounded Per-MCP Sandbox Logging](./documentation/logging.md) — `mcp-log-wrapper.js` `stdio` pass-through, 256 KB/512 KB bounded rotation, backpressure, sanitization, and symlink guards.
 - [Security Model & Hardening](./documentation/security.md) — fail-closed enforcement, mandatory protected `denyWrite` paths, domain/path validation, and private atomic writes.
 
@@ -79,7 +79,7 @@ npm run test:coverage
 
 ## Credits
 
-- [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) by Chris Arderne (`@carderne`), forked from Anthropic's [`sandbox-runtime`](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`)
+- [`@bramvanoploo/sandbox-runtime`](https://www.npmjs.com/package/@bramvanoploo/sandbox-runtime), forked from [`@carderne/sandbox-runtime`](https://www.npmjs.com/package/@carderne/sandbox-runtime) by Chris Arderne (`@carderne`) and Anthropic's [`sandbox-runtime`](https://github.com/anthropic-experimental/sandbox-runtime) (`srt`)
 - [`@opencode/plugin`](https://www.npmjs.com/package/@opencode/plugin) — OpenCode v2 plugin SDK
 - [`solid-js`](https://www.solidjs.com/) — reactive UI for the OpenCode Desktop settings interface
 - [`@bramvanoploo/opencode-sandbox`](https://github.com/bramvanoploo/opencode-sandbox) ([npm](https://www.npmjs.com/package/@bramvanoploo/opencode-sandbox)) — companion OS-level sandboxing plugin for OpenCode file tools, `webfetch`, and shell commands

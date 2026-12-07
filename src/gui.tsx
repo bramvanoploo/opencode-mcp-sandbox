@@ -1,4 +1,14 @@
-import { Command, Plugin, SettingsPage } from "@opencode/plugin/gui";
+import {
+  Command,
+  ComposerPill,
+  Plugin,
+  SettingsPage,
+  Style,
+  TitlebarItem,
+  type ComposerPillRow,
+  type ComposerPillTone,
+  type IconName,
+} from "@opencode/plugin/gui";
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 
 import {
@@ -30,6 +40,8 @@ const DEFAULT_STATUS: McpSandboxStatusPayload = {
   srtCommand: [],
   configPath: "",
   profilesDir: "",
+  showBubble: true,
+  showHeaderButton: true,
   template: createDefaultTemplate(),
   servers: [],
   localCount: 0,
@@ -38,6 +50,137 @@ const DEFAULT_STATUS: McpSandboxStatusPayload = {
 };
 
 const LOG_FILTERS: readonly SandboxLogFilter[] = ["all", "allowed", "blocked"];
+
+const TITLEBAR_PILL_CSS = `
+button[aria-label^="MCP Sandbox active"],
+button[aria-label^="MCP Sandbox active"] *,
+button[title^="MCP Sandbox active"],
+button[title^="MCP Sandbox active"] * {
+  color: #3f8f5b !important;
+}
+button[aria-label^="MCP Sandbox active"],
+button[title^="MCP Sandbox active"] {
+  background-color: rgba(63, 143, 91, 0.12) !important;
+  border-color: rgba(63, 143, 91, 0.28) !important;
+}
+button[aria-label^="MCP Sandbox active"]:hover,
+button[title^="MCP Sandbox active"]:hover {
+  background-color: rgba(63, 143, 91, 0.20) !important;
+}
+button[aria-label^="MCP Sandbox partial"],
+button[aria-label^="MCP Sandbox partial"] *,
+button[title^="MCP Sandbox partial"],
+button[title^="MCP Sandbox partial"] * {
+  color: #c28a2b !important;
+}
+button[aria-label^="MCP Sandbox partial"],
+button[title^="MCP Sandbox partial"] {
+  background-color: rgba(194, 138, 43, 0.12) !important;
+  border-color: rgba(194, 138, 43, 0.28) !important;
+}
+button[aria-label^="MCP Sandbox partial"]:hover,
+button[title^="MCP Sandbox partial"]:hover {
+  background-color: rgba(194, 138, 43, 0.20) !important;
+}
+button[aria-label^="MCP Sandbox off"],
+button[aria-label^="MCP Sandbox off"] *,
+button[title^="MCP Sandbox off"],
+button[title^="MCP Sandbox off"] * {
+  color: #b94a48 !important;
+}
+button[aria-label^="MCP Sandbox off"],
+button[title^="MCP Sandbox off"] {
+  background-color: rgba(185, 74, 72, 0.12) !important;
+  border-color: rgba(185, 74, 72, 0.28) !important;
+}
+button[aria-label^="MCP Sandbox off"]:hover,
+button[title^="MCP Sandbox off"]:hover {
+  background-color: rgba(185, 74, 72, 0.20) !important;
+}
+`;
+
+type SandboxUiState = "unavailable" | "empty" | "off" | "partial" | "active";
+
+function classifySandboxState(
+  srtAvailable: boolean,
+  localCount: number,
+  sandboxedCount: number,
+): SandboxUiState {
+  if (!srtAvailable) return "unavailable";
+  if (localCount === 0) return "empty";
+  if (sandboxedCount === 0) return "off";
+  if (sandboxedCount === localCount) return "active";
+  return "partial";
+}
+
+function pillSummary(
+  current: McpSandboxStatusPayload,
+  localCount: number,
+  sandboxedCount: number,
+): { label: string; tone?: ComposerPillTone; icon: IconName; title: string } {
+  switch (classifySandboxState(current.srtAvailable, localCount, sandboxedCount)) {
+    case "unavailable":
+      return {
+        label: "MCP Sandbox unavailable",
+        tone: "danger",
+        icon: "warning",
+        title: "MCP Sandbox — srt runner unavailable",
+      };
+    case "empty":
+      return {
+        label: "MCP Sandbox",
+        icon: "mcp",
+        title: "MCP Sandbox — no local servers configured",
+      };
+    case "off":
+      return {
+        label: "MCP Sandbox off",
+        tone: "danger",
+        icon: "mcp",
+        title: `MCP Sandbox (0/${localCount} local sandboxed)`,
+      };
+    case "partial":
+    case "active":
+      return {
+        label: `MCP Sandbox (${sandboxedCount}/${localCount})`,
+        tone: sandboxedCount === localCount ? "success" : "warning",
+        icon: "mcp",
+        title: `MCP Sandbox (${sandboxedCount}/${localCount} local sandboxed)`,
+      };
+  }
+}
+
+function titlebarSummary(
+  current: McpSandboxStatusPayload,
+): { label: string; title: string; anySandboxed: boolean } {
+  const { localCount, sandboxedCount } = current;
+  const anySandboxed = sandboxedCount > 0;
+  const label = localCount > 0 ? `MCP ${sandboxedCount}/${localCount}` : "MCP";
+  switch (classifySandboxState(current.srtAvailable, localCount, sandboxedCount)) {
+    case "unavailable":
+      return { label, title: "MCP Sandbox off — srt runner unavailable", anySandboxed };
+    case "empty":
+      return { label, title: "MCP Sandbox off — no local servers configured", anySandboxed };
+    case "active":
+      return {
+        label,
+        title: `MCP Sandbox active (${sandboxedCount}/${localCount} local — click to unsandbox all)`,
+        anySandboxed,
+      };
+    case "partial":
+      return {
+        label,
+        title: `MCP Sandbox partial (${sandboxedCount}/${localCount} local — click to unsandbox all)`,
+        anySandboxed,
+      };
+    case "off":
+      return {
+        label,
+        title: `MCP Sandbox off (0/${localCount} local — click to sandbox all)`,
+        anySandboxed,
+      };
+  }
+}
 
 export default Plugin.define({
   setup(ctx) {
@@ -619,6 +762,41 @@ export default Plugin.define({
               />
             </Show>
             <ctx.ui.SettingsRow
+              id="show-bubble"
+              title="Show prompt bubble"
+              description="Show the MCP Sandbox bubble above the prompt input to quickly toggle local server sandboxes."
+            >
+              <ctx.ui.Switch
+                label="Show prompt bubble"
+                hideLabel
+                checked={status().showBubble}
+                disabled={busy()}
+                onChange={(checked) =>
+                  void runAction(checked ? "show prompt bubble" : "hide prompt bubble", () =>
+                    rpc().setShowBubble({ show: checked }, rpcOptions()),
+                  )
+                }
+              />
+            </ctx.ui.SettingsRow>
+            <ctx.ui.SettingsRow
+              id="show-header-button"
+              title="Show header toggle button"
+              description="Show the MCP Sandbox toggle button in the window header to sandbox or unsandbox all local servers."
+            >
+              <ctx.ui.Switch
+                label="Show header toggle button"
+                hideLabel
+                checked={status().showHeaderButton}
+                disabled={busy()}
+                onChange={(checked) =>
+                  void runAction(
+                    checked ? "show header toggle button" : "hide header toggle button",
+                    () => rpc().setShowHeaderButton({ show: checked }, rpcOptions()),
+                  )
+                }
+              />
+            </ctx.ui.SettingsRow>
+            <ctx.ui.SettingsRow
               id="bulk-actions"
               title={`Local MCP servers (${status().sandboxedCount}/${status().localCount} sandboxed)`}
               description={
@@ -840,6 +1018,123 @@ export default Plugin.define({
           </ctx.ui.SettingsSection>
         </ctx.ui.SettingsLayout>
       ),
+    });
+
+    ctx.add(ComposerPill, {
+      id: "mcp-sandbox",
+      show: (input) => {
+        const current = status();
+        if (current.showBubble === false) return undefined;
+        const local = localServers();
+        const sandboxedCount = local.filter((s) => s.sandboxEnabled).length;
+        const directory = input.session?.directory ?? ctx.sessions.current()?.directory;
+        const opts = directory ? { location: { directory } } : {};
+        const meta = pillSummary(current, local.length, sandboxedCount);
+
+        const serverRows: ComposerPillRow[] = local.map((server) => ({
+          id: `toggle:${server.name}`,
+          label: server.name,
+          icon: server.sandboxEnabled ? "lock" : "circle-ban-sign",
+          tone: server.sandboxEnabled ? "success" : "danger",
+          detail: !current.srtAvailable
+            ? "srt unavailable"
+            : server.sandboxEnabled
+              ? "Sandboxed"
+              : "Off",
+          ...(current.srtAvailable
+            ? {
+                run: () =>
+                  void runAction(`toggle ${server.name}`, () =>
+                    rpc().toggleServer(
+                      { name: server.name, enabled: !server.sandboxEnabled },
+                      opts,
+                    ),
+                  ),
+              }
+            : {}),
+        }));
+
+        const bulkRows: ComposerPillRow[] =
+          current.srtAvailable && local.length > 1
+            ? [
+                ...(sandboxedCount < local.length
+                  ? [
+                      {
+                        id: "enable-all",
+                        label: "Sandbox all local servers",
+                        icon: "lock" as const,
+                        tone: "success" as const,
+                        run: () =>
+                          void runAction("sandbox all local MCP servers", () =>
+                            rpc().enableAllLocal({}, opts),
+                          ),
+                      },
+                    ]
+                  : []),
+                ...(sandboxedCount > 0
+                  ? [
+                      {
+                        id: "disable-all",
+                        label: "Unsandbox all local servers",
+                        icon: "warning" as const,
+                        tone: "warning" as const,
+                        run: () =>
+                          void runAction("unsandbox all local MCP servers", () =>
+                            rpc().disableAllLocal({}, opts),
+                          ),
+                      },
+                    ]
+                  : []),
+              ]
+            : [];
+
+        return {
+          icon: meta.icon,
+          ...(meta.tone ? { tone: meta.tone } : {}),
+          label: meta.label,
+          title: meta.title,
+          rows: [
+            ...serverRows,
+            ...bulkRows,
+            {
+              id: "settings",
+              label: "MCP Sandbox settings...",
+              icon: "settings-gear",
+              run: () => ctx.layout.settings(ctx.id),
+            },
+          ],
+        };
+      },
+    });
+
+    ctx.add(Style, TITLEBAR_PILL_CSS);
+
+    ctx.add(TitlebarItem, () => {
+      const current = status();
+      if (current.showHeaderButton === false) return undefined;
+      const { label, title, anySandboxed } = titlebarSummary(current);
+
+      return {
+        id: "mcp-sandbox",
+        label,
+        title,
+        icon: "mcp" as const,
+        busy: busy(),
+        pressed: anySandboxed,
+        run:
+          current.srtAvailable && current.localCount > 0
+            ? () =>
+                void runAction(
+                  anySandboxed
+                    ? "unsandbox all local MCP servers"
+                    : "sandbox all local MCP servers",
+                  () =>
+                    anySandboxed
+                      ? rpc().disableAllLocal({}, rpcOptions())
+                      : rpc().enableAllLocal({}, rpcOptions()),
+                )
+            : () => ctx.layout.settings(ctx.id),
+      };
     });
 
     ctx.add(Command, {

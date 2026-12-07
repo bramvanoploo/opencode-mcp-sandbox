@@ -884,4 +884,61 @@ describe("createMcpSandboxPlugin", () => {
 
     if (typeof cleanup === "function") await cleanup();
   });
+
+  it("persists showBubble and showHeaderButton preferences and fails closed on malformed config", async () => {
+    const configDir = makeTempDir("mcp-sandbox-ui-prefs-");
+    const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: configDir });
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    });
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+
+    // Default to true when omitted from mcp-sandbox.json
+    const initial = (await handlers.status!({}, {})) as McpSandboxStatusPayload;
+    assert.equal(initial.showBubble, true);
+    assert.equal(initial.showHeaderButton, true);
+
+    // Hide both via RPC and verify persistence on disk
+    const hideBubble = await handlers.setShowBubble!({ show: false }, {});
+    assert.equal(hideBubble.ok, true);
+    assert.equal(hideBubble.status.showBubble, false);
+    assert.equal(hideBubble.status.showHeaderButton, true);
+
+    const hideHeader = await handlers.setShowHeaderButton!({ show: false }, {});
+    assert.equal(hideHeader.ok, true);
+    assert.equal(hideHeader.status.showBubble, false);
+    assert.equal(hideHeader.status.showHeaderButton, false);
+
+    const reloadedConfig = loadMcpSandboxConfig(paths.configPath);
+    assert.equal(reloadedConfig.showBubble, false);
+    assert.equal(reloadedConfig.showHeaderButton, false);
+
+    // Re-enable both
+    const showBubble = await handlers.setShowBubble!({ show: true }, {});
+    assert.equal(showBubble.ok, true);
+    assert.equal(showBubble.status.showBubble, true);
+
+    const showHeader = await handlers.setShowHeaderButton!({ show: true }, {});
+    assert.equal(showHeader.ok, true);
+    assert.equal(showHeader.status.showHeaderButton, true);
+
+    const reloadedAfterShow = loadMcpSandboxConfig(paths.configPath);
+    assert.equal(reloadedAfterShow.showBubble, undefined);
+    assert.equal(reloadedAfterShow.showHeaderButton, undefined);
+
+    // Fail-closed: refuse to overwrite malformed config
+    writeFileSync(paths.configPath, "{ invalid json", "utf8");
+    assert.equal((await handlers.setShowBubble!({ show: false }, {})).ok, false);
+    assert.equal((await handlers.setShowHeaderButton!({ show: false }, {})).ok, false);
+    assert.equal(readFileSync(paths.configPath, "utf8"), "{ invalid json");
+
+    if (typeof cleanup === "function") await cleanup();
+  });
 });
