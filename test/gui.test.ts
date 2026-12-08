@@ -475,6 +475,10 @@ describe("gui bundle", () => {
           rpcCalls.push("unblockAllRemote");
           return { ok: true, message: "Unblocked remote", status: currentStatus };
         },
+        unblockAll: async () => {
+          rpcCalls.push("unblockAll");
+          return { ok: true, message: "Unblocked all", status: currentStatus };
+        },
         blockServer: async (args: { name: string; blocked: boolean }) => {
           rpcCalls.push(`blockServer:${args.name}:${args.blocked}`);
           return { ok: true, message: "Updated", status: currentStatus };
@@ -608,6 +612,15 @@ describe("gui bundle", () => {
       assert.equal(enabledHeaderSwitch?.checked, true);
       assert.equal(enabledHeaderSwitch?.disabled, false);
 
+      // Unavailable srt state with remote servers: pill title includes remote count
+      currentStatus = { ...currentStatus, srtAvailable: false };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(
+        pill.show({ session: { directory: "/tmp" }, screen: {} })?.title,
+        "MCP Sandbox — srt unavailable (0/1 remote)",
+      );
+
       // Unavailable srt state (with no remote servers): server rows have no run, header opens settings
       currentStatus = {
         ...currentStatus,
@@ -627,6 +640,22 @@ describe("gui bundle", () => {
       const unavailHeader = titlebar()!;
       unavailHeader.run?.();
       assert.deepEqual(openedSettings, ["opencode-mcp-sandbox"]);
+
+      // Unavailable srt state with blocked local server (and no remote): header unblocks instead of opening settings
+      currentStatus = {
+        ...currentStatus,
+        servers: currentStatus.servers.map((s, idx) => (idx === 0 ? { ...s, blocked: true } : s)),
+        blockedCount: 1,
+      };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+      const blockedLocalHeader = titlebar()!;
+      assert.equal(blockedLocalHeader.label, "MCP 1/2");
+      assert.ok(blockedLocalHeader.title?.includes("click to disable all"));
+      blockedLocalHeader.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(rpcCalls, ["unblockAll"]);
+      rpcCalls.length = 0;
 
       // Hidden via showBubble: false and showHeaderButton: false
       currentStatus = { ...currentStatus, srtAvailable: true, showBubble: false, showHeaderButton: false };

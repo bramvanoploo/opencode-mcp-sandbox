@@ -691,11 +691,9 @@ function classifySandboxState(
 
 function pillSummary(
   current: McpSandboxStatusPayload,
-  localCount: number,
-  sandboxedCount: number,
-  remoteCount: number,
-  blockedRemoteCount: number,
 ): { label: string; tone?: ComposerPillTone; icon: IconName; title: string } {
+  const { localCount, sandboxedCount, remoteCount, servers } = current;
+  const blockedRemoteCount = servers.filter((s) => !s.sandboxable && s.blocked).length;
   const countsTitle = (sandboxed: number) =>
     remoteCount > 0
       ? `${sandboxed}/${localCount} local, ${blockedRemoteCount}/${remoteCount} remote`
@@ -706,7 +704,10 @@ function pillSummary(
         label: "MCP Sandbox unavailable",
         tone: "danger",
         icon: "warning",
-        title: "MCP Sandbox — sandbox runtime unavailable",
+        title:
+          remoteCount > 0
+            ? `MCP Sandbox — srt unavailable (${blockedRemoteCount}/${remoteCount} remote)`
+            : "MCP Sandbox — sandbox runtime unavailable",
       };
     case "empty":
       return {
@@ -743,7 +744,7 @@ function titlebarSummary(
   const protectedCount = servers.filter((s) => s.blocked || s.sandboxEnabled).length;
   const anyProtected = protectedCount > 0;
   const label = totalCount > 0 ? `MCP ${protectedCount}/${totalCount}` : "MCP";
-  if (!current.srtAvailable && remoteCount === 0) {
+  if (!current.srtAvailable && remoteCount === 0 && !anyProtected) {
     return { label, title: "MCP Sandbox off — sandbox runtime unavailable", anyProtected };
   }
   if (totalCount === 0) {
@@ -2179,7 +2180,7 @@ export default Plugin.define({
             <SettingRow
               id="show-header-button"
               title="Show header toggle button"
-              description="Show the MCP Sandbox button in the window header to quickly sandbox or unsandbox all local servers."
+              description="Show the MCP Sandbox button in the window header to quickly protect or unprotect all MCP servers."
               divided
             >
               <ctx.ui.Switch
@@ -2439,16 +2440,9 @@ export default Plugin.define({
         const local = localServers();
         const remote = remoteServers();
         const sandboxedCount = local.filter((s) => s.sandboxEnabled).length;
-        const blockedRemote = remote.filter((s) => s.blocked).length;
         const directory = input.session?.directory ?? ctx.sessions.current()?.directory;
         const opts = directory ? { location: { directory } } : {};
-        const meta = pillSummary(
-          current,
-          local.length,
-          sandboxedCount,
-          remote.length,
-          blockedRemote,
-        );
+        const meta = pillSummary(current);
 
         const serverRows: ComposerPillRow[] = local.map((server) => ({
           id: `toggle:${server.name}`,
@@ -2562,8 +2556,27 @@ export default Plugin.define({
       const { label, title, anyProtected } = titlebarSummary(current);
       const canToggleLocal = current.srtAvailable && current.localCount > 0;
       const canToggleRemote = current.remoteCount > 0;
-      const blockedLocal = current.servers.filter((s) => s.sandboxable && s.blocked).length;
-      const blockedRemote = current.servers.filter((s) => !s.sandboxable && s.blocked).length;
+      const blockedLocal = blockedLocalCount();
+      const blockedRemote = blockedRemoteCount();
+      const canUnblockLocal = anyProtected && blockedLocal > 0;
+
+      const runBulk = async (
+        steps: ReadonlyArray<() => Promise<unknown>>,
+        multiSuccessMessage: string,
+      ) => {
+        let lastRes: unknown;
+        let ranCount = 0;
+        for (const step of steps) {
+          lastRes = await step();
+          ranCount++;
+          if (!parseActionResult(lastRes).ok) return lastRes;
+        }
+        if (ranCount > 1) {
+          const parsed = parseActionResult(lastRes);
+          if (parsed.ok) return { ...parsed, message: multiSuccessMessage };
+        }
+        return lastRes;
+      };
 
       return {
         id: "mcp-sandbox",
@@ -2573,55 +2586,29 @@ export default Plugin.define({
         busy: busy(),
         pressed: anyProtected,
         run:
-          canToggleLocal || canToggleRemote
+          canToggleLocal || canToggleRemote || canUnblockLocal
             ? () => {
                 const opts = rpcOptions();
-                void runAction(
-                  anyProtected ? "disable all MCP protection" : "protect all MCP servers",
-                  async () => {
-                    let lastRes: unknown;
-                    let ranCount = 0;
-                    if (anyProtected) {
-                      if (canToggleLocal && current.sandboxedCount > 0) {
-                        lastRes = await rpc().disableAllLocal({}, opts);
-                        ranCount++;
-                        if (!parseActionResult(lastRes).ok) return lastRes;
-                      }
-                      if (blockedLocal > 0) {
-                        lastRes = await rpc().unblockAll({}, opts);
-                        ranCount++;
-                      } else if (blockedRemote > 0) {
-                        lastRes = await rpc().unblockAllRemote({}, opts);
-                        ranCount++;
-                      }
-                      if (ranCount > 1) {
-                        const parsed = parseActionResult(lastRes);
-                        if (parsed.ok) {
-                          return { ...parsed, message: "Disabled protection for all MCP servers" };
-                        }
-                      }
-                      return lastRes;
-                    }
-                    if (canToggleLocal) {
-                      lastRes = await rpc().enableAllLocal({}, opts);
-                      ranCount++;
-                      if (!parseActionResult(lastRes).ok) return lastRes;
-                    }
-                    if (canToggleRemote) {
-                      lastRes = await rpc().blockAllRemote({}, opts);
-                      ranCount++;
-                    }
-                    if (ranCount > 1) {
-                      const parsed = parseActionResult(lastRes);
-                      if (parsed.ok) {
-                        return {
-                          ...parsed,
-                          message: "Protected all MCP servers (sandboxed local, blocked remote)",
-                        };
-                      }
-                    }
-                    return lastRes;
-                  },
+                if (anyProtected) {
+                  const steps: Array<() => Promise<unknown>> = [];
+                  if (canToggleLocal && current.sandboxedCount > 0) {
+                    steps.push(() => rpc().disableAllLocal({}, opts));
+                  }
+                  if (blockedLocal > 0) {
+                    steps.push(() => rpc().unblockAll({}, opts));
+                  } else if (blockedRemote > 0) {
+                    steps.push(() => rpc().unblockAllRemote({}, opts));
+                  }
+                  void runAction("disable all MCP protection", () =>
+                    runBulk(steps, "Disabled protection for all MCP servers"),
+                  );
+                  return;
+                }
+                const steps: Array<() => Promise<unknown>> = [];
+                if (canToggleLocal) steps.push(() => rpc().enableAllLocal({}, opts));
+                if (canToggleRemote) steps.push(() => rpc().blockAllRemote({}, opts));
+                void runAction("protect all MCP servers", () =>
+                  runBulk(steps, "Protected all MCP servers (sandboxed local, blocked remote)"),
                 );
               }
             : () => ctx.layout.settings(ctx.id),
