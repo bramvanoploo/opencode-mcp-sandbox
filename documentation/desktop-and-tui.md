@@ -4,14 +4,14 @@
 
 ### Prompt Bubble & Header Toggle Button
 
-- **Prompt Bubble** (above the composer input, enabled by default):
-  - Displays the current local MCP sandbox state (`MCP Sandbox (x/y)`, `MCP Sandbox off`, `MCP Sandbox`, or `MCP Sandbox unavailable`).
-  - Lists **only toggleable local MCP servers** (remote servers are excluded) so you can toggle each server's sandbox on or off with one click.
+- **Prompt Bubble** (above the composer input, enabled by default when at least one MCP server is configured):
+  - Displays the current MCP sandbox state (`MCP Sandbox (x/y)`, `MCP Sandbox off`, `MCP Sandbox`, or `MCP Sandbox unavailable`), with tooltip counts for both local sandboxed and remote blocked servers.
+  - Lists **local MCP servers** (toggle `srt` sandbox on/off) and **remote MCP servers** (block/unblock) with one click.
   - Includes bulk **Sandbox all local servers** / **Unsandbox all local servers** actions (when multiple local servers are configured) and a shortcut to **MCP Sandbox settings...**.
-- **Header Toggle Button** (in the window titlebar, enabled by default):
-  - Shows `MCP <sandboxed>/<local>` with green (all sandboxed), amber (partially sandboxed), or red (off / unavailable) styling.
-  - Clicking it toggles all local MCP servers between sandboxed and unsandboxed (or opens settings if the sandbox runtime is unavailable or no local servers are configured).
-- Both controls can be shown or hidden from **Settings → MCP Sandbox → Display & Controls** using the **Show prompt bubble** and **Show header toggle button** switches.
+- **Header Toggle Button** (in the window titlebar, enabled by default when at least one MCP server is configured):
+  - Shows `MCP <protected>/<total>` (counting sandboxed/blocked local servers and blocked remote servers) with green (all protected), amber (partially protected), or red (off / unavailable) styling.
+  - Clicking it toggles protection across configured local and remote MCP servers (or opens settings if the sandbox runtime is unavailable for local servers).
+- Both controls are automatically hidden when no MCP servers are configured, and can be shown or hidden from **Settings → MCP Sandbox → Display & Controls** using the **Show prompt bubble** and **Show header toggle button** switches.
 
 ### Settings Page (`Settings → MCP Sandbox`)
 

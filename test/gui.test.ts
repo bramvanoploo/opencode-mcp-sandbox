@@ -351,7 +351,7 @@ describe("gui bundle", () => {
       assert.equal(pillView.tone, "success");
       const rowIds = (pillView.rows ?? []).map((r) => r.id);
       assert.ok(rowIds.includes("toggle:filesystem"));
-      assert.ok(!rowIds.includes("toggle:linear"));
+      assert.ok(rowIds.includes("block:linear"));
       assert.ok(rowIds.includes("settings"));
 
       const fsRow = pillView.rows?.find((r) => r.id === "toggle:filesystem");
@@ -376,7 +376,7 @@ describe("gui bundle", () => {
       assert.equal(addedTitlebarItems.length, 1);
       const headerItem = addedTitlebarItems[0]!();
       assert.equal(headerItem?.id, "mcp-sandbox");
-      assert.equal(headerItem?.label, "MCP 1/1");
+      assert.equal(headerItem?.label, "MCP 1/2");
       assert.equal(headerItem?.pressed, true);
       const beforeDisableCount = rpcCalls.filter((c) => c === "disableAllLocal").length;
       headerItem?.run?.();
@@ -395,7 +395,7 @@ describe("gui bundle", () => {
 
   it("handles ComposerPill and TitlebarItem visibility, partial/off/unavailable states, and click actions", async () => {
     await withMockedGuiModule(async (loadGui, tokens) => {
-      const { ComposerPillToken, TitlebarItemToken } = tokens;
+      const { SettingsPageToken, ComposerPillToken, TitlebarItemToken } = tokens;
       const mod = loadGui();
 
       const template = createDefaultTemplate();
@@ -450,6 +450,8 @@ describe("gui bundle", () => {
 
       const rpcCalls: string[] = [];
       const openedSettings: string[] = [];
+      const toasts: Array<{ variant?: string; description: string }> = [];
+      let blockAllRemoteError: string | undefined;
       let changedHandler: (() => void) | undefined;
 
       const rpcProxy = {
@@ -462,6 +464,21 @@ describe("gui bundle", () => {
           rpcCalls.push("disableAllLocal");
           return { ok: true, message: "Disabled", status: currentStatus };
         },
+        blockAllRemote: async () => {
+          rpcCalls.push("blockAllRemote");
+          if (blockAllRemoteError) {
+            return { ok: false, message: blockAllRemoteError, status: currentStatus };
+          }
+          return { ok: true, message: "Blocked remote", status: currentStatus };
+        },
+        unblockAllRemote: async () => {
+          rpcCalls.push("unblockAllRemote");
+          return { ok: true, message: "Unblocked remote", status: currentStatus };
+        },
+        blockServer: async (args: { name: string; blocked: boolean }) => {
+          rpcCalls.push(`blockServer:${args.name}:${args.blocked}`);
+          return { ok: true, message: "Updated", status: currentStatus };
+        },
         events: {
           on: (_event: string, fn: () => void) => {
             changedHandler = fn;
@@ -470,13 +487,16 @@ describe("gui bundle", () => {
         },
       };
 
+      const addedSettingsPages: Array<{ render: () => unknown }> = [];
+      const renderedUi: Array<{ ui: string; props: Record<string, unknown> }> = [];
       const addedPills: Array<{
         id: string;
         show: (input: { session: { directory: string }; screen: unknown }) =>
           | {
               label: string;
+              title?: string;
               tone?: string;
-              rows?: Array<{ id: string; detail?: string; run?: () => void }>;
+              rows?: Array<{ id: string; detail?: string; tone?: string; run?: () => void }>;
             }
           | undefined;
       }> = [];
@@ -499,10 +519,11 @@ describe("gui bundle", () => {
         desktop: { launch: async () => {} },
         system: { copy: async () => {} },
         layout: { settings: (id: string) => openedSettings.push(id) },
-        toast: { show: () => {} },
+        toast: { show: (t: { variant?: string; description: string }) => toasts.push(t) },
         client: { rpc: () => rpcProxy },
-        ui: createMockUi(),
+        ui: createMockUi(renderedUi),
         add: (token: unknown, item: unknown) => {
+          if (token === SettingsPageToken) addedSettingsPages.push(item as { render: () => unknown });
           if (token === ComposerPillToken) addedPills.push(item as (typeof addedPills)[number]);
           if (token === TitlebarItemToken) addedTitlebarItems.push(item as (typeof addedTitlebarItems)[number]);
         },
@@ -515,21 +536,29 @@ describe("gui bundle", () => {
       // Partial state (1/2)
       const partialPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
       assert.equal(partialPill.label, "MCP Sandbox (1/2)");
+      assert.equal(partialPill.title, "MCP Sandbox (1/2 local, 0/1 remote)");
       assert.equal(partialPill.tone, "warning");
       const partialRowIds = (partialPill.rows ?? []).map((r) => r.id);
       assert.deepEqual(partialRowIds, [
         "toggle:fs",
         "toggle:git",
+        "block:remote-mcp",
         "enable-all",
         "disable-all",
         "settings",
       ]);
+      const remoteRow = partialPill.rows?.find((r) => r.id === "block:remote-mcp");
+      assert.equal(remoteRow?.detail, "Allowed (remote)");
+      remoteRow?.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(rpcCalls, ["blockServer:remote-mcp:true"]);
+      rpcCalls.length = 0;
       const partialHeader = titlebar()!;
-      assert.equal(partialHeader.label, "MCP 1/2");
+      assert.equal(partialHeader.label, "MCP 1/3");
       assert.equal(partialHeader.pressed, true);
       assert.ok(partialHeader.title?.startsWith("MCP Sandbox partial"));
 
-      // Off state (0/2): clicking header button enables all
+      // Off state (0/3): clicking header button protects all (sandboxes local + blocks remote)
       currentStatus = {
         ...currentStatus,
         sandboxedCount: 0,
@@ -540,17 +569,52 @@ describe("gui bundle", () => {
 
       const offPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
       assert.equal(offPill.label, "MCP Sandbox (off)");
+      assert.equal(offPill.title, "MCP Sandbox (0/2 local, 0/1 remote)");
       assert.equal(offPill.tone, "danger");
       const offHeader = titlebar()!;
-      assert.equal(offHeader.label, "MCP 0/2");
+      assert.equal(offHeader.label, "MCP 0/3");
       assert.equal(offHeader.pressed, false);
       assert.ok(offHeader.title?.startsWith("MCP Sandbox off"));
       offHeader.run?.();
       await new Promise((r) => setTimeout(r, 10));
-      assert.deepEqual(rpcCalls, ["enableAllLocal"]);
+      assert.deepEqual(rpcCalls, ["enableAllLocal", "blockAllRemote"]);
+      assert.equal(
+        toasts.at(-1)?.description,
+        "Protected all MCP servers (sandboxed local, blocked remote)",
+      );
+      rpcCalls.length = 0;
 
-      // Unavailable srt state: server rows have no run, header opens settings
-      currentStatus = { ...currentStatus, srtAvailable: false };
+      // If the second bulk call fails, preserve its error message instead of showing success text
+      blockAllRemoteError = "Remote block failed";
+      offHeader.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(rpcCalls, ["enableAllLocal", "blockAllRemote"]);
+      assert.equal(toasts.at(-1)?.variant, "error");
+      assert.equal(toasts.at(-1)?.description, "Remote block failed");
+      blockAllRemoteError = undefined;
+      rpcCalls.length = 0;
+
+      // Settings switches are enabled and checked when servers exist and prefs are true
+      renderedUi.length = 0;
+      addedSettingsPages[0]!.render();
+      const enabledBubbleSwitch = renderedUi.find(
+        (entry) => entry.ui === "Switch" && entry.props.label === "Show prompt bubble",
+      )?.props;
+      const enabledHeaderSwitch = renderedUi.find(
+        (entry) => entry.ui === "Switch" && entry.props.label === "Show header toggle button",
+      )?.props;
+      assert.equal(enabledBubbleSwitch?.checked, true);
+      assert.equal(enabledBubbleSwitch?.disabled, false);
+      assert.equal(enabledHeaderSwitch?.checked, true);
+      assert.equal(enabledHeaderSwitch?.disabled, false);
+
+      // Unavailable srt state (with no remote servers): server rows have no run, header opens settings
+      currentStatus = {
+        ...currentStatus,
+        srtAvailable: false,
+        servers: currentStatus.servers.filter((s) => s.sandboxable),
+        remoteCount: 0,
+      };
       changedHandler?.();
       await new Promise((r) => setTimeout(r, 10));
 
@@ -571,6 +635,83 @@ describe("gui bundle", () => {
 
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} }), undefined);
       assert.equal(titlebar(), undefined);
+
+      // Hidden and settings switches disabled/off when no MCP servers are configured
+      currentStatus = {
+        ...currentStatus,
+        srtAvailable: true,
+        showBubble: true,
+        showHeaderButton: true,
+        servers: [],
+        localCount: 0,
+        sandboxedCount: 0,
+        remoteCount: 0,
+      };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+
+      assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} }), undefined);
+      assert.equal(titlebar(), undefined);
+
+      renderedUi.length = 0;
+      addedSettingsPages[0]!.render();
+      const bubbleSwitch = renderedUi.find(
+        (entry) => entry.ui === "Switch" && entry.props.label === "Show prompt bubble",
+      )?.props;
+      const headerSwitch = renderedUi.find(
+        (entry) => entry.ui === "Switch" && entry.props.label === "Show header toggle button",
+      )?.props;
+      assert.equal(bubbleSwitch?.checked, false);
+      assert.equal(bubbleSwitch?.disabled, true);
+      assert.equal(headerSwitch?.checked, false);
+      assert.equal(headerSwitch?.disabled, true);
+
+      // Remote-only servers: pill & header still show, title reports remote count, and blocked remote unblocks on click
+      currentStatus = {
+        ...currentStatus,
+        srtAvailable: true,
+        showBubble: true,
+        showHeaderButton: true,
+        servers: [
+          {
+            name: "remote-mcp",
+            type: "remote",
+            sandboxable: false,
+            sandboxEnabled: false,
+            blocked: true,
+            hasCustomConfig: false,
+            url: "https://example.com/mcp",
+            disabled: false,
+            runtimeStatus: "blocked",
+            config: template,
+          },
+        ],
+        localCount: 0,
+        sandboxedCount: 0,
+        remoteCount: 1,
+        blockedCount: 1,
+      };
+      changedHandler?.();
+      await new Promise((r) => setTimeout(r, 10));
+
+      const remoteOnlyPill = pill.show({ session: { directory: "/tmp" }, screen: {} })!;
+      assert.equal(remoteOnlyPill.label, "MCP Sandbox");
+      assert.equal(remoteOnlyPill.title, "MCP Sandbox (1/1 remote blocked)");
+      const blockedRemoteRow = remoteOnlyPill.rows?.find((r) => r.id === "block:remote-mcp");
+      assert.equal(blockedRemoteRow?.detail, "Blocked");
+      assert.equal(blockedRemoteRow?.tone, "danger");
+      blockedRemoteRow?.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(rpcCalls, ["blockServer:remote-mcp:false"]);
+      rpcCalls.length = 0;
+
+      const remoteOnlyHeader = titlebar()!;
+      assert.equal(remoteOnlyHeader.label, "MCP 1/1");
+      assert.equal(remoteOnlyHeader.pressed, true);
+      remoteOnlyHeader.run?.();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.deepEqual(rpcCalls, ["unblockAllRemote"]);
+      rpcCalls.length = 0;
     });
   });
 
@@ -684,16 +825,17 @@ describe("gui bundle", () => {
         },
       );
 
+      const addedSettingsPages: Array<{ render: () => unknown }> = [];
+      const renderedUi: Array<{ ui: string; props: Record<string, unknown> }> = [];
       const addedPills: Array<{
         id: string;
         show: (input: { session: { directory: string }; screen: unknown }) =>
-          | { label: string; tone?: string; rows?: Array<{ id: string; run?: () => void }> }
+          | { label: string; tone?: string; rows?: Array<{ id: string; detail?: string; tone?: string; run?: () => void }> }
           | undefined;
       }> = [];
       const addedTitlebarItems: Array<
         () => { id: string; label: string; pressed?: boolean; run?: () => void } | undefined
       > = [];
-      const addedSettingsPages: Array<{ render: () => unknown }> = [];
 
       mod.default.setup({
         id: "opencode-mcp-sandbox",
@@ -704,7 +846,7 @@ describe("gui bundle", () => {
         layout: { settings: () => {} },
         toast: { show: () => {} },
         client: { rpc: () => rpcProxy },
-        ui: createMockUi(),
+        ui: createMockUi(renderedUi),
         add: (token: unknown, item: unknown) => {
           if (token === ComposerPillToken) addedPills.push(item as (typeof addedPills)[number]);
           if (token === TitlebarItemToken) addedTitlebarItems.push(item as (typeof addedTitlebarItems)[number]);
@@ -719,7 +861,7 @@ describe("gui bundle", () => {
 
       // Initial state: 0/2 sandboxed, 1 unblocked remote -> hero badge is "Unprotected"
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (off)");
-      assert.equal(titlebar()?.label, "MCP 0/2");
+      assert.equal(titlebar()?.label, "MCP 0/3");
       const initialTree = JSON.stringify(addedSettingsPages[0]!.render());
       assert.ok(initialTree.includes("\"Unprotected\""));
       assert.ok(!initialTree.includes("\"Partially protected\""));
@@ -727,29 +869,48 @@ describe("gui bundle", () => {
       assert.ok(initialTree.includes("Remote MCP Servers (1)"));
       assert.ok(initialTree.includes("Block new remote servers automatically"));
 
+      // Toggle remote server from the ComposerPill (block -> unblock)
+      const remotePillRow = pill
+        .show({ session: { directory: "/tmp" }, screen: {} })
+        ?.rows?.find((r) => r.id === "block:remote");
+      assert.equal(remotePillRow?.detail, "Allowed (remote)");
+      remotePillRow?.run?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(titlebar()?.label, "MCP 1/3");
+      assert.equal(runTransform().remote, undefined);
+
+      const blockedRemotePillRow = pill
+        .show({ session: { directory: "/tmp" }, screen: {} })
+        ?.rows?.find((r) => r.id === "block:remote");
+      assert.equal(blockedRemotePillRow?.detail, "Blocked");
+      blockedRemotePillRow?.run?.();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(titlebar()?.label, "MCP 0/3");
+      assert.equal(runTransform().remote?.url, "https://mcp.example.com/sse");
+
       // Toggle one local server from the ComposerPill
       const fsRow = pill.show({ session: { directory: "/tmp" }, screen: {} })?.rows?.find((r) => r.id === "toggle:fs");
       fsRow?.run?.();
       await new Promise((r) => setTimeout(r, 20));
 
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (1/2)");
-      assert.equal(titlebar()?.label, "MCP 1/2");
+      assert.equal(titlebar()?.label, "MCP 1/3");
       assert.ok(JSON.stringify(addedSettingsPages[0]!.render()).includes("\"Partially protected\""));
       const afterOne = runTransform();
       assert.ok((afterOne.fs!.command as string[]).includes("srt"));
       assert.deepEqual(afterOne.git!.command, ["npx", "-y", "git-server"]);
       assert.equal(afterOne.remote!.url, "https://mcp.example.com/sse");
 
-      // Click TitlebarItem when partially sandboxed -> unsandboxes all
+      // Click TitlebarItem when partially protected -> disables all local & unblocks remote
       titlebar()?.run?.();
       await new Promise((r) => setTimeout(r, 20));
-      assert.equal(titlebar()?.label, "MCP 0/2");
+      assert.equal(titlebar()?.label, "MCP 0/3");
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (off)");
 
-      // Click TitlebarItem when off -> sandboxes all local servers
+      // Click TitlebarItem when off -> sandboxes all local & blocks all remote servers
       titlebar()?.run?.();
       await new Promise((r) => setTimeout(r, 20));
-      assert.equal(titlebar()?.label, "MCP 2/2");
+      assert.equal(titlebar()?.label, "MCP 3/3");
       assert.equal(pill.show({ session: { directory: "/tmp" }, screen: {} })?.label, "MCP Sandbox (2/2)");
 
       // Toggle Show prompt bubble & Show header toggle button switches from SettingsPage

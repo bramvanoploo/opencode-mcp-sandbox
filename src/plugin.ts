@@ -378,6 +378,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         const { config: cfg, failClosedAllLocal } = loadConfigState();
         const runner = getRunner(cfg);
 
+        const prevKeys = [...discovered.keys()].sort().join("\0");
         discovered.clear();
         for (const [name, serverCfg] of editor.list()) {
           if (serverCfg.type === "remote") {
@@ -445,6 +446,10 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               serverName: name,
             });
           });
+        }
+        const nextKeys = [...discovered.keys()].sort().join("\0");
+        if (nextKeys !== prevKeys) {
+          queueMicrotask(() => void emitChanged());
         }
       });
 

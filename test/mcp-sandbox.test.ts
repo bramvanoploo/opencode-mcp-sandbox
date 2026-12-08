@@ -1254,4 +1254,34 @@ describe("createMcpSandboxPlugin", () => {
 
     if (typeof cleanup === "function") await cleanup();
   });
+
+  it("emits changed event when mcp.transform discovers a different set of servers", async () => {
+    const configDir = makeTempDir("mcp-sandbox-transform-emit-");
+    const servers: Record<string, any> = {
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    };
+    const harness = setupMockContext(servers);
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    assert.equal(harness.getEmittedEvents().length, 0);
+
+    // Adding a server and running transform changes discovered keys and emits "changed".
+    servers.linear = { type: "remote", url: "https://mcp.linear.app/sse" };
+    harness.runTransform();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(harness.getEmittedEvents(), [{ name: "changed", payload: {} }]);
+
+    // Re-running transform with the same discovered server names should not emit another changed event.
+    harness.runTransform();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(harness.getEmittedEvents().length, 1);
+
+    if (typeof cleanup === "function") await cleanup();
+  });
 });

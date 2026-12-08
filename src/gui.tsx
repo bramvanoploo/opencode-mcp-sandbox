@@ -693,7 +693,13 @@ function pillSummary(
   current: McpSandboxStatusPayload,
   localCount: number,
   sandboxedCount: number,
+  remoteCount: number,
+  blockedRemoteCount: number,
 ): { label: string; tone?: ComposerPillTone; icon: IconName; title: string } {
+  const countsTitle = (sandboxed: number) =>
+    remoteCount > 0
+      ? `${sandboxed}/${localCount} local, ${blockedRemoteCount}/${remoteCount} remote`
+      : `${sandboxed}/${localCount} local sandboxed`;
   switch (classifySandboxState(current.srtAvailable, localCount, sandboxedCount)) {
     case "unavailable":
       return {
@@ -706,14 +712,17 @@ function pillSummary(
       return {
         label: "MCP Sandbox",
         icon: "mcp",
-        title: "MCP Sandbox — no local servers configured",
+        title:
+          remoteCount > 0
+            ? `MCP Sandbox (${blockedRemoteCount}/${remoteCount} remote blocked)`
+            : "MCP Sandbox — no local servers configured",
       };
     case "off":
       return {
         label: "MCP Sandbox (off)",
         tone: "danger",
         icon: "mcp",
-        title: `MCP Sandbox (0/${localCount} local sandboxed)`,
+        title: `MCP Sandbox (${countsTitle(0)})`,
       };
     case "partial":
     case "active":
@@ -721,41 +730,44 @@ function pillSummary(
         label: `MCP Sandbox (${sandboxedCount}/${localCount})`,
         tone: sandboxedCount === localCount ? "success" : "warning",
         icon: "mcp",
-        title: `MCP Sandbox (${sandboxedCount}/${localCount} local sandboxed)`,
+        title: `MCP Sandbox (${countsTitle(sandboxedCount)})`,
       };
   }
 }
 
 function titlebarSummary(
   current: McpSandboxStatusPayload,
-): { label: string; title: string; anySandboxed: boolean } {
-  const { localCount, sandboxedCount } = current;
-  const anySandboxed = sandboxedCount > 0;
-  const label = localCount > 0 ? `MCP ${sandboxedCount}/${localCount}` : "MCP";
-  switch (classifySandboxState(current.srtAvailable, localCount, sandboxedCount)) {
-    case "unavailable":
-      return { label, title: "MCP Sandbox off — sandbox runtime unavailable", anySandboxed };
-    case "empty":
-      return { label, title: "MCP Sandbox off — no local servers configured", anySandboxed };
-    case "active":
-      return {
-        label,
-        title: `MCP Sandbox active (${sandboxedCount}/${localCount} local — click to unsandbox all)`,
-        anySandboxed,
-      };
-    case "partial":
-      return {
-        label,
-        title: `MCP Sandbox partial (${sandboxedCount}/${localCount} local — click to unsandbox all)`,
-        anySandboxed,
-      };
-    case "off":
-      return {
-        label,
-        title: `MCP Sandbox off (0/${localCount} local — click to sandbox all)`,
-        anySandboxed,
-      };
+): { label: string; title: string; anyProtected: boolean } {
+  const { remoteCount, servers } = current;
+  const totalCount = servers.length;
+  const protectedCount = servers.filter((s) => s.blocked || s.sandboxEnabled).length;
+  const anyProtected = protectedCount > 0;
+  const label = totalCount > 0 ? `MCP ${protectedCount}/${totalCount}` : "MCP";
+  if (!current.srtAvailable && remoteCount === 0) {
+    return { label, title: "MCP Sandbox off — sandbox runtime unavailable", anyProtected };
   }
+  if (totalCount === 0) {
+    return { label, title: "MCP Sandbox off — no servers configured", anyProtected };
+  }
+  if (protectedCount === totalCount) {
+    return {
+      label,
+      title: `MCP Sandbox active (${protectedCount}/${totalCount} — click to disable all)`,
+      anyProtected,
+    };
+  }
+  if (protectedCount > 0) {
+    return {
+      label,
+      title: `MCP Sandbox partial (${protectedCount}/${totalCount} — click to disable all)`,
+      anyProtected,
+    };
+  }
+  return {
+    label,
+    title: `MCP Sandbox off (0/${totalCount} — click to protect all)`,
+    anyProtected,
+  };
 }
 
 export default Plugin.define({
@@ -2154,8 +2166,8 @@ export default Plugin.define({
               <ctx.ui.Switch
                 label="Show prompt bubble"
                 hideLabel
-                checked={status().showBubble}
-                disabled={busy()}
+                checked={status().servers.length > 0 && status().showBubble}
+                disabled={busy() || status().servers.length === 0}
                 onChange={(checked) =>
                   void runAction(checked ? "show prompt bubble" : "hide prompt bubble", () =>
                     rpc().setShowBubble({ show: checked }, rpcOptions()),
@@ -2173,8 +2185,8 @@ export default Plugin.define({
               <ctx.ui.Switch
                 label="Show header toggle button"
                 hideLabel
-                checked={status().showHeaderButton}
-                disabled={busy()}
+                checked={status().servers.length > 0 && status().showHeaderButton}
+                disabled={busy() || status().servers.length === 0}
                 onChange={(checked) =>
                   void runAction(
                     checked ? "show header toggle button" : "hide header toggle button",
@@ -2423,12 +2435,20 @@ export default Plugin.define({
       id: "mcp-sandbox",
       show: (input) => {
         const current = status();
-        if (current.showBubble === false) return undefined;
+        if (current.showBubble === false || current.servers.length === 0) return undefined;
         const local = localServers();
+        const remote = remoteServers();
         const sandboxedCount = local.filter((s) => s.sandboxEnabled).length;
+        const blockedRemote = remote.filter((s) => s.blocked).length;
         const directory = input.session?.directory ?? ctx.sessions.current()?.directory;
         const opts = directory ? { location: { directory } } : {};
-        const meta = pillSummary(current, local.length, sandboxedCount);
+        const meta = pillSummary(
+          current,
+          local.length,
+          sandboxedCount,
+          remote.length,
+          blockedRemote,
+        );
 
         const serverRows: ComposerPillRow[] = local.map((server) => ({
           id: `toggle:${server.name}`,
@@ -2453,6 +2473,19 @@ export default Plugin.define({
                   ),
               }
             : {}),
+        }));
+
+        const remoteRows: ComposerPillRow[] = remote.map((server) => ({
+          id: `block:${server.name}`,
+          label: server.name,
+          icon: server.blocked ? "circle-ban-sign" : "mcp",
+          tone: server.blocked ? "danger" : "warning",
+          detail: server.blocked ? "Blocked" : "Allowed (remote)",
+          run: () =>
+            void runAction(
+              server.blocked ? `unblock ${server.name}` : `block ${server.name}`,
+              () => rpc().blockServer({ name: server.name, blocked: !server.blocked }, opts),
+            ),
         }));
 
         const bulkRows: ComposerPillRow[] =
@@ -2508,6 +2541,7 @@ export default Plugin.define({
                 ]
               : []),
             ...serverRows,
+            ...remoteRows,
             ...bulkRows,
             {
               id: "settings",
@@ -2524,8 +2558,12 @@ export default Plugin.define({
 
     ctx.add(TitlebarItem, () => {
       const current = status();
-      if (current.showHeaderButton === false) return undefined;
-      const { label, title, anySandboxed } = titlebarSummary(current);
+      if (current.showHeaderButton === false || current.servers.length === 0) return undefined;
+      const { label, title, anyProtected } = titlebarSummary(current);
+      const canToggleLocal = current.srtAvailable && current.localCount > 0;
+      const canToggleRemote = current.remoteCount > 0;
+      const blockedLocal = current.servers.filter((s) => s.sandboxable && s.blocked).length;
+      const blockedRemote = current.servers.filter((s) => !s.sandboxable && s.blocked).length;
 
       return {
         id: "mcp-sandbox",
@@ -2533,19 +2571,59 @@ export default Plugin.define({
         title,
         icon: "mcp" as const,
         busy: busy(),
-        pressed: anySandboxed,
+        pressed: anyProtected,
         run:
-          current.srtAvailable && current.localCount > 0
-            ? () =>
+          canToggleLocal || canToggleRemote
+            ? () => {
+                const opts = rpcOptions();
                 void runAction(
-                  anySandboxed
-                    ? "unsandbox all local MCP servers"
-                    : "sandbox all local MCP servers",
-                  () =>
-                    anySandboxed
-                      ? rpc().disableAllLocal({}, rpcOptions())
-                      : rpc().enableAllLocal({}, rpcOptions()),
-                )
+                  anyProtected ? "disable all MCP protection" : "protect all MCP servers",
+                  async () => {
+                    let lastRes: unknown;
+                    let ranCount = 0;
+                    if (anyProtected) {
+                      if (canToggleLocal && current.sandboxedCount > 0) {
+                        lastRes = await rpc().disableAllLocal({}, opts);
+                        ranCount++;
+                        if (!parseActionResult(lastRes).ok) return lastRes;
+                      }
+                      if (blockedLocal > 0) {
+                        lastRes = await rpc().unblockAll({}, opts);
+                        ranCount++;
+                      } else if (blockedRemote > 0) {
+                        lastRes = await rpc().unblockAllRemote({}, opts);
+                        ranCount++;
+                      }
+                      if (ranCount > 1) {
+                        const parsed = parseActionResult(lastRes);
+                        if (parsed.ok) {
+                          return { ...parsed, message: "Disabled protection for all MCP servers" };
+                        }
+                      }
+                      return lastRes;
+                    }
+                    if (canToggleLocal) {
+                      lastRes = await rpc().enableAllLocal({}, opts);
+                      ranCount++;
+                      if (!parseActionResult(lastRes).ok) return lastRes;
+                    }
+                    if (canToggleRemote) {
+                      lastRes = await rpc().blockAllRemote({}, opts);
+                      ranCount++;
+                    }
+                    if (ranCount > 1) {
+                      const parsed = parseActionResult(lastRes);
+                      if (parsed.ok) {
+                        return {
+                          ...parsed,
+                          message: "Protected all MCP servers (sandboxed local, blocked remote)",
+                        };
+                      }
+                    }
+                    return lastRes;
+                  },
+                );
+              }
             : () => ctx.layout.settings(ctx.id),
       };
     });
