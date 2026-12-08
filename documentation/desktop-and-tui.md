@@ -31,7 +31,7 @@
 4. **Default Sandbox Rules**:
    - Quick preset cards (**Strict (Recommended)**, **Workspace**, **Developer (npm & GitHub)**), **Apply to all local** button in the header, and an expandable rules editor (**Customize rules**) with **Advanced system options** tucked inside a collapsible drawer.
 5. **Display & Controls**:
-   - **Show prompt bubble** and **Show header toggle button** switches (both on by default).
+   - **Show prompt bubble** and **Show header toggle button** switches (both on by default, and toggled off/disabled when no MCP servers are configured).
    - **Open mcp-sandbox.json** button (auto-creates `mcp-sandbox.json` with defaults if it does not exist yet).
 6. **OpenCode Security Suite**:
    - Companion status cards for `@bramvanoploo/opencode-sandbox` and `@bramvanoploo/opencode-leak-guard`, with **Check Updates**, **Update All**, **Install Both**, and per-plugin **Install** / **Update** actions.

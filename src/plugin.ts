@@ -374,11 +374,13 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           };
         });
 
+      const discoveredKeys = () => [...discovered.keys()].sort().join("\0");
+
       const transformRegistration = await ctx.mcp.transform((editor) => {
         const { config: cfg, failClosedAllLocal } = loadConfigState();
         const runner = getRunner(cfg);
 
-        const prevKeys = [...discovered.keys()].sort().join("\0");
+        const prevKeys = discoveredKeys();
         discovered.clear();
         for (const [name, serverCfg] of editor.list()) {
           if (serverCfg.type === "remote") {
@@ -447,8 +449,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             });
           });
         }
-        const nextKeys = [...discovered.keys()].sort().join("\0");
-        if (nextKeys !== prevKeys) {
+        if (discoveredKeys() !== prevKeys) {
           queueMicrotask(() => void emitChanged());
         }
       });
