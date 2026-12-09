@@ -12,7 +12,7 @@ function makeStatus(overrides: Partial<McpSandboxStatusPayload> = {}): McpSandbo
     srtSource: "bundled",
     srtCommand: ["node", "cli.js"],
     configPath: "/tmp/mcp-sandbox.json",
-    profilesDir: "/tmp/profiles",
+    projectProfilesDir: "/tmp/profiles",
     showBubble: true,
     showHeaderButton: true,
     template,

@@ -20,10 +20,10 @@ All three plugins MUST maintain the same visual language, page structure, and be
 ### 2. Mandatory Page Section Order
 Keep `SettingsPage` in this exact top-to-bottom order (gap `14px`, padding `12px 0`):
 1. **Status Hero (`SettingsCard`)**: `mcp` icon, title `MCP Sandbox`, live `StatusBadge` (`dot: true`), plain subtitle, `Refresh` button, error/unavailable `CalloutBanner`s, 3-pill `StatPill` strip (`Local servers`, `Remote servers`, `Blocked overall`), and divided `Emergency access control` (`Block all servers` / `Unblock all`).
-2. **Local MCP Servers (`SettingsCard`)**: Bulk `Sandbox all` / `Unsandbox all` in the card header + uniform local server rows.
-3. **Remote MCP Servers (`SettingsCard`)**: Always visible (never hidden in a collapsed card). Bulk `Block all remote` / `Unblock all remote` in the card header, `Block new remote servers automatically` switch right below, and uniform remote server rows.
-4. **Default Sandbox Rules (`SettingsCard`)**: Preset cards (`Strict (Recommended)`, `Workspace`, `Developer (npm & GitHub)`) always visible with plain summaries, `Apply to all local` button right in this card's header, and collapsible `ProfileEditor`.
-5. **Display & Controls (`SettingsCard`)**: `Show prompt bubble` (`id="show-bubble"`), `Show header toggle button` (`id="show-header-button"`), and `Open mcp-sandbox.json`.
+2. **Default Sandbox Rules (`SettingsCard`)**: Preset cards (`Strict (Recommended)`, `Workspace`, `Developer (npm & GitHub)`) always visible with plain summaries, `Apply to all local` button right in this card's header, and collapsible `ProfileEditor`.
+3. **Local MCP Servers (`SettingsCard`)**: Bulk `Sandbox all` / `Unsandbox all` in the card header + uniform local server rows.
+4. **Remote MCP Servers (`SettingsCard`)**: Always visible (never hidden in a collapsed card). Bulk `Block all remote` / `Unblock all remote` in the card header, `Block new remote servers automatically` switch right below (Global tab only — project tabs have no per-project default switch), and uniform remote server rows.
+5. **Display & Controls (`SettingsCard`)**: `Show prompt bubble` (`id="show-bubble"`), `Show header status icon` (`id="show-header-button"`), and `Open mcp-sandbox.json`.
 6. **OpenCode Security Suite (`SettingsCard`)**: Companion status cards, `Check Updates`, `Update All`, `Install Both` — must match `opencode-sandbox` and `opencode-leak-guard`.
 7. **Links (`ctx.ui.SettingsSection title="Links"`)**: GitHub, Issues, npm.
 

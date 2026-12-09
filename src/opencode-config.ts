@@ -265,3 +265,49 @@ export function removeMcpServerFromOpenCodeConfigs(
 
   return { removedFrom, errors };
 }
+
+/**
+ * Determine whether each MCP server in `opencode.json(c)` is defined in the
+ * global config directory, in a project directory, or both.
+ */
+export function getMcpServerOpenCodeScopes(
+  globalConfigDir: string,
+  projectDir: string,
+  env?: NodeJS.ProcessEnv,
+): Map<string, "global" | "project" | "both"> {
+  const scopes = new Map<string, "global" | "project" | "both">();
+  const dirs = [projectDir];
+
+  const projectPaths = new Set<string>();
+  for (const dir of dirs) {
+    if (!dir) continue;
+    projectPaths.add(resolve(dir, "opencode.json"));
+    projectPaths.add(resolve(dir, "opencode.jsonc"));
+    projectPaths.add(resolve(dir, ".opencode", "opencode.json"));
+    projectPaths.add(resolve(dir, ".opencode", "opencode.jsonc"));
+  }
+
+  for (const filePath of getOpenCodeConfigCandidates(globalConfigDir, dirs, env)) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const parsed = parseJsonc(readFileSync(filePath, "utf8"));
+      if (!isRecord(parsed) || !isRecord(parsed.mcp)) continue;
+      const fileScope: "global" | "project" = projectPaths.has(resolve(filePath))
+        ? "project"
+        : "global";
+      for (const name of Object.keys(parsed.mcp)) {
+        if (!isSafeObjectKey(name)) continue;
+        const prev = scopes.get(name);
+        if (!prev) {
+          scopes.set(name, fileScope);
+        } else if (prev !== fileScope) {
+          scopes.set(name, "both");
+        }
+      }
+    } catch {
+      // Ignore unparseable opencode.json files when computing display badges.
+    }
+  }
+
+  return scopes;
+}

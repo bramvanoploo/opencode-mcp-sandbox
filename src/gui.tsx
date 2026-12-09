@@ -17,6 +17,7 @@ import {
   createDefaultTemplate,
   PRESETS,
   profilesEqual,
+  serverMatchesTarget,
   toSrtSettingsJson,
   type PresetId,
   type SrtProfileConfig,
@@ -39,7 +40,7 @@ const DEFAULT_STATUS: McpSandboxStatusPayload = {
   srtSource: "unavailable",
   srtCommand: [],
   configPath: "",
-  profilesDir: "",
+  projectProfilesDir: "",
   showBubble: true,
   showHeaderButton: true,
   blockRemoteByDefault: false,
@@ -211,6 +212,7 @@ function StatusBadge(props: { tone: BadgeTone; label: string; dot?: boolean }) {
       style={{
         display: "inline-flex",
         "align-items": "center",
+        "justify-content": "center",
         gap: "5px",
         "font-size": "11px",
         padding: "2px 8px",
@@ -228,7 +230,7 @@ function StatusBadge(props: { tone: BadgeTone; label: string; dot?: boolean }) {
             width: "6px",
             height: "6px",
             "border-radius": "999px",
-            background: palette().color,
+            background: palette().color === "inherit" ? "currentColor" : palette().color,
             "flex-shrink": 0,
           }}
         />
@@ -330,6 +332,50 @@ function StatPill(props: { label: string; value: string; tone?: BadgeTone }) {
         </Show>
         <span>{props.value}</span>
       </div>
+    </div>
+  );
+}
+
+function CollapsibleErrorNote(props: {
+  ui: GuiPluginContext["ui"];
+  error: string;
+  monoFont?: string;
+}) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div style={{ "margin-top": "6px" }}>
+      <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
+        <StatusBadge tone="danger" label="Error" dot />
+        <props.ui.Button
+          variant="ghost"
+          size="small"
+          icon={open() ? "chevron-down" : "chevron-right"}
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open() ? "Hide error" : "View error"}
+        </props.ui.Button>
+      </div>
+      <Show when={open()}>
+        <div
+          style={{
+            "margin-top": "6px",
+            padding: "8px 10px",
+            "border-radius": "6px",
+            border: `1px solid rgba(${PALETTE.danger.rgb}, 0.28)`,
+            background: `rgba(${PALETTE.danger.rgb}, 0.08)`,
+            color: PALETTE.danger.color,
+            "font-size": "11px",
+            "line-height": "1.45",
+            "max-height": "160px",
+            "overflow-y": "auto",
+            "white-space": "pre-wrap",
+            "word-break": "break-word",
+            ...(props.monoFont ? { "font-family": props.monoFont } : {}),
+          }}
+        >
+          {props.error}
+        </div>
+      </Show>
     </div>
   );
 }
@@ -455,6 +501,9 @@ function SettingRow(props: {
   title: string;
   description?: unknown;
   tip?: string;
+  scopeBadge?: "override" | "global-only";
+  onReset?: () => void;
+  resetDisabled?: boolean;
   divided?: boolean;
   children?: unknown;
 }) {
@@ -474,10 +523,31 @@ function SettingRow(props: {
       }}
     >
       <div style={{ flex: "1 1 240px" }}>
-        <div style={{ display: "flex", "align-items": "center", gap: "6px", "font-weight": 500 }}>
+        <div style={{ display: "flex", "align-items": "center", gap: "6px", "font-weight": 500, "flex-wrap": "wrap" }}>
           <span>{props.title}</span>
           <Show when={props.tip && props.ui}>
             <InfoTip ui={props.ui!} text={props.tip!} />
+          </Show>
+          <Show when={props.scopeBadge === "override"}>
+            <StatusBadge tone="caution" label="Project override" />
+          </Show>
+          <Show when={props.scopeBadge === "global-only"}>
+            <StatusBadge tone="neutral" label="Global only" />
+          </Show>
+          <Show when={props.scopeBadge === "override" && props.onReset && props.ui}>
+            {(() => {
+              const UiButton = props.ui!.Button;
+              return (
+                <UiButton
+                  variant="ghost"
+                  size="small"
+                  disabled={props.resetDisabled}
+                  onClick={props.onReset}
+                >
+                  Reset
+                </UiButton>
+              );
+            })()}
           </Show>
         </div>
         <Show when={props.description}>
@@ -628,6 +698,15 @@ function RuleListEditor(props: {
 }
 
 const TITLEBAR_PILL_CSS = `
+.opencode-scope-tablist {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.opencode-scope-tablist::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
 button[aria-label^="MCP Sandbox active"],
 button[aria-label^="MCP Sandbox active"] *,
 button[title^="MCP Sandbox active"],
@@ -693,47 +772,70 @@ function pillSummary(
   current: McpSandboxStatusPayload,
 ): { label: string; tone?: ComposerPillTone; icon: IconName; title: string } {
   const { localCount, sandboxedCount, remoteCount, servers } = current;
+  const totalCount = servers.length;
+  const protectedCount = servers.filter((s) => s.blocked || s.sandboxEnabled).length;
   const blockedRemoteCount = servers.filter((s) => !s.sandboxable && s.blocked).length;
   const countsTitle = (sandboxed: number) =>
     remoteCount > 0
       ? `${sandboxed}/${localCount} local, ${blockedRemoteCount}/${remoteCount} remote`
       : `${sandboxed}/${localCount} local sandboxed`;
-  switch (classifySandboxState(current.srtAvailable, localCount, sandboxedCount)) {
-    case "unavailable":
-      return {
-        label: "MCP Sandbox unavailable",
-        tone: "danger",
-        icon: "warning",
-        title:
-          remoteCount > 0
-            ? `MCP Sandbox — srt unavailable (${blockedRemoteCount}/${remoteCount} remote)`
-            : "MCP Sandbox — sandbox runtime unavailable",
-      };
-    case "empty":
-      return {
-        label: "MCP Sandbox",
-        icon: "mcp",
-        title:
-          remoteCount > 0
-            ? `MCP Sandbox (${blockedRemoteCount}/${remoteCount} remote blocked)`
-            : "MCP Sandbox — no local servers configured",
-      };
-    case "off":
-      return {
-        label: "MCP Sandbox (off)",
-        tone: "danger",
-        icon: "mcp",
-        title: `MCP Sandbox (${countsTitle(0)})`,
-      };
-    case "partial":
-    case "active":
-      return {
-        label: `MCP Sandbox (${sandboxedCount}/${localCount})`,
-        tone: sandboxedCount === localCount ? "success" : "warning",
-        icon: "mcp",
-        title: `MCP Sandbox (${countsTitle(sandboxedCount)})`,
-      };
+  if (!current.srtAvailable && protectedCount === 0) {
+    return {
+      label: "MCP Sandbox unavailable",
+      tone: "danger",
+      icon: "warning",
+      title:
+        remoteCount > 0
+          ? `MCP Sandbox — srt unavailable (${blockedRemoteCount}/${remoteCount} remote)`
+          : "MCP Sandbox — sandbox runtime unavailable",
+    };
   }
+  if (totalCount === 0) {
+    return {
+      label: "MCP Sandbox",
+      icon: "mcp",
+      title: "MCP Sandbox — no servers configured",
+    };
+  }
+  if (protectedCount === 0) {
+    return {
+      label: "MCP Sandbox (off)",
+      tone: "danger",
+      icon: "mcp",
+      title: `MCP Sandbox (${countsTitle(0)})`,
+    };
+  }
+  return {
+    label: `MCP Sandbox (${protectedCount}/${totalCount})`,
+    tone: protectedCount === totalCount ? "success" : "warning",
+    icon: "mcp",
+    title:
+      localCount === 0 && remoteCount > 0
+        ? `MCP Sandbox (${blockedRemoteCount}/${remoteCount} remote blocked)`
+        : `MCP Sandbox (${countsTitle(sandboxedCount)})`,
+  };
+}
+
+/** Whether a server belongs to a bulk-operation target (definedIn + project override keys). */
+function serverInTarget(
+  stat: McpSandboxStatusPayload,
+  server: McpSandboxStatusPayload["servers"][number],
+  target: "all" | "global" | "project",
+): boolean {
+  return serverMatchesTarget(
+    server.definedIn,
+    (stat.projectOverrideKeys ?? []).includes(`servers.${server.name}`),
+    target,
+  );
+}
+
+/** Narrow a server list to one bulk-operation target ("all" keeps everything). */
+function serversInTarget(
+  stat: McpSandboxStatusPayload,
+  servers: McpSandboxStatusPayload["servers"],
+  target: "all" | "global" | "project",
+): McpSandboxStatusPayload["servers"] {
+  return target === "all" ? servers : servers.filter((s) => serverInTarget(stat, s, target));
 }
 
 function titlebarSummary(
@@ -753,22 +855,75 @@ function titlebarSummary(
   if (protectedCount === totalCount) {
     return {
       label,
-      title: `MCP Sandbox active (${protectedCount}/${totalCount} — click to disable all)`,
+      title: `MCP Sandbox active (${protectedCount}/${totalCount})`,
       anyProtected,
     };
   }
   if (protectedCount > 0) {
     return {
       label,
-      title: `MCP Sandbox partial (${protectedCount}/${totalCount} — click to disable all)`,
+      title: `MCP Sandbox partial (${protectedCount}/${totalCount})`,
       anyProtected,
     };
   }
   return {
     label,
-    title: `MCP Sandbox off (0/${totalCount} — click to protect all)`,
+    title: `MCP Sandbox off (0/${totalCount})`,
     anyProtected,
   };
+}
+
+function projectDisplayName(dir: string, explicitName?: string): string {
+  if (explicitName && explicitName.trim()) return explicitName.trim();
+  const normalized = dir.replace(/\/+$/, "");
+  const parts = normalized.split("/");
+  return parts[parts.length - 1] || normalized || "Project";
+}
+
+interface KnownProjectEntry {
+  directory: string;
+  name: string;
+  isCurrent: boolean;
+}
+
+function collectKnownProjects(ctx: GuiPluginContext): KnownProjectEntry[] {
+  const seen = new Set<string>();
+  const out: KnownProjectEntry[] = [];
+  const current = ctx.sessions?.current?.();
+  const currentDir =
+    current?.listedProject?.worktree || current?.project?.worktree || current?.directory;
+
+  const addProject = (dir: unknown, name?: string, isCurrent = false): void => {
+    if (typeof dir !== "string" || !dir.trim()) return;
+    const normalized = dir.replace(/\/+$/, "") || "/";
+    if (seen.has(normalized)) return;
+    seen.add(normalized);
+    out.push({
+      directory: normalized,
+      name: projectDisplayName(normalized, name),
+      isCurrent,
+    });
+  };
+
+  if (currentDir) {
+    addProject(currentDir, current?.listedProject?.name ?? current?.project?.name, true);
+  }
+
+  for (const session of ctx.sessions?.list?.() ?? []) {
+    const loc = session.location as { directory?: string; project?: { directory?: string; name?: string } } | undefined;
+    addProject(loc?.project?.directory ?? loc?.directory, loc?.project?.name, false);
+  }
+
+  // OpenCode exposes no typed ctx.servers API, so known projects are enumerated via a defensive cast.
+  const serversApi = (ctx as unknown as { servers?: { list?: () => Array<{ data?: { project?: Array<{ worktree?: string; name?: string }> } }> } }).servers;
+  for (const server of serversApi?.list?.() ?? []) {
+    const projects = Array.isArray(server?.data?.project) ? server.data.project : [];
+    for (const proj of projects) {
+      addProject(proj?.worktree, proj?.name, false);
+    }
+  }
+
+  return out;
 }
 
 export default Plugin.define({
@@ -778,6 +933,60 @@ export default Plugin.define({
     const [templateDraft, setTemplateDraft] = createSignal<SrtProfileConfig>(createDefaultTemplate());
     const [templateDirty, setTemplateDirty] = createSignal(false);
     const [templateExpanded, setTemplateExpanded] = createSignal(false);
+    const [activeTab, setActiveTab] = createSignal<string>("global");
+    const [tabStatus, setTabStatus] = createSignal<McpSandboxStatusPayload | undefined>(undefined);
+
+    const knownProjects = () => collectKnownProjects(ctx);
+    const currentProject = () => knownProjects().find((p) => p.isCurrent);
+    const currentProjectDir = () => currentProject()?.directory ?? ctx.sessions.current()?.directory;
+    const isProjectTab = () => activeTab() !== "global";
+    const scopeParam = (): "global" | "project" => (isProjectTab() ? "project" : "global");
+    const displayedStatus = (): McpSandboxStatusPayload => {
+      const tab = activeTab();
+      if (tab === "global") return status();
+      const cur = currentProjectDir();
+      if (cur && tab === cur) return status();
+      return tabStatus() ?? status();
+    };
+    const isUnconfiguredProjectTab = () =>
+      isProjectTab() &&
+      !displayedStatus().projectConfigExists &&
+      (displayedStatus().projectOverrideKeys ?? []).length === 0;
+    const EMPTY_TEMPLATE: SrtProfileConfig = {
+      network: {
+        allowedDomains: [],
+        deniedDomains: [],
+        allowLocalBinding: false,
+        allowAllUnixSockets: false,
+        allowUnixSockets: [],
+      },
+      filesystem: {
+        denyRead: [],
+        allowRead: [],
+        allowWrite: [],
+        denyWrite: [],
+      },
+      allowPty: false,
+      enableWeakerNestedSandbox: false,
+    };
+    const effectiveTemplateDraft = () =>
+      templateDirty()
+        ? templateDraft()
+        : isUnconfiguredProjectTab()
+          ? EMPTY_TEMPLATE
+          : displayedStatus().template;
+    const hasProjectOverrides = () => (status().projectOverrideKeys ?? []).length > 0;
+    const isOverridden = (key: string): boolean =>
+      isProjectTab() && (displayedStatus().projectOverrideKeys ?? []).includes(key);
+    const scopeTag = (key: string, globalOnly = false): "override" | "global-only" | undefined => {
+      if (!isProjectTab()) return undefined;
+      if (globalOnly) return "global-only";
+      return isOverridden(key) ? "override" : undefined;
+    };
+    const openSettingsScope = (scope: string) => {
+      setActiveTab(scope);
+      ctx.layout.settings(ctx.id);
+    };
 
     const monoFont = () => ctx.appearance?.font("mono") ?? "monospace";
     const localServers = () => status().servers.filter((s) => s.sandboxable);
@@ -792,25 +1001,109 @@ export default Plugin.define({
     const missingCompanions = () => companions().filter((c) => !c.installed);
     const outdatedPlugins = () => getOutdatedPlugins(status());
 
-    const activeTemplatePreset = (): PresetId | undefined =>
-      PRESETS.find((p) => profilesEqual(templateDraft(), p.profile))?.id;
+    const activeTemplatePreset = (): PresetId | undefined => {
+      if (isUnconfiguredProjectTab()) return undefined;
+      return PRESETS.find((p) => profilesEqual(effectiveTemplateDraft(), p.profile))?.id;
+    };
 
     const heroBadge = (): { label: string; tone: BadgeTone } => {
-      const s = status();
+      if (isUnconfiguredProjectTab()) return { label: "Not configured", tone: "neutral" };
+      const s = displayedStatus();
       if (!s.srtAvailable) return { label: "Sandbox unavailable", tone: "danger" };
-      if (s.servers.length === 0) return { label: "No servers", tone: "neutral" };
-      if (totalBlockedCount() === s.servers.length) return { label: "All blocked", tone: "safe" };
-      const activeLocal = localServers().filter((srv) => !srv.blocked);
-      const openRemotes = remoteServers().filter((srv) => !srv.blocked).length;
+      const servers = serversInTarget(s, s.servers, isProjectTab() ? "project" : "all");
+      if (servers.length === 0) return { label: "No servers", tone: "neutral" };
+      const blocked = servers.filter((srv) => srv.blocked).length;
+      if (blocked === servers.length) return { label: "All blocked", tone: "safe" };
+      const activeLocal = servers.filter((srv) => srv.sandboxable && !srv.blocked);
+      const openRemotes = servers.filter((srv) => !srv.sandboxable && !srv.blocked).length;
       const sandboxedActive = activeLocal.filter((srv) => srv.sandboxEnabled).length;
       if (sandboxedActive === activeLocal.length && openRemotes === 0) return { label: "Protected", tone: "safe" };
-      if (sandboxedActive > 0 || totalBlockedCount() > 0) return { label: "Partially protected", tone: "caution" };
+      if (sandboxedActive > 0 || blocked > 0) return { label: "Partially protected", tone: "caution" };
       return { label: "Unprotected", tone: "danger" };
     };
 
-    const rpcOptions = () => {
-      const directory = ctx.sessions.current()?.directory;
+    const rpcOptions = (directoryOverride?: string) => {
+      const directory = directoryOverride ?? ctx.sessions.current()?.directory;
       return directory ? { location: { directory } } : {};
+    };
+    const targetRpcOptions = () =>
+      isProjectTab() ? rpcOptions(activeTab()) : rpcOptions();
+
+    const runBulk = async (
+      steps: ReadonlyArray<() => Promise<unknown>>,
+      multiSuccessMessage: string,
+    ) => {
+      let lastRes: unknown;
+      let ranCount = 0;
+      for (const step of steps) {
+        lastRes = await step();
+        ranCount++;
+        if (!parseActionResult(lastRes).ok) return lastRes;
+      }
+      if (ranCount > 1) {
+        const parsed = parseActionResult(lastRes);
+        if (parsed.ok) return { ...parsed, message: multiSuccessMessage };
+      }
+      return lastRes;
+    };
+
+    const protectAllServersAction = (
+      current: McpSandboxStatusPayload,
+      opts: ReturnType<typeof rpcOptions>,
+      target: "all" | "global" | "project" = "all",
+    ) => {
+      const scope = target === "project" ? "project" : "global";
+      const targetServers = serversInTarget(current, current.servers, target);
+      const canToggleLocal =
+        current.srtAvailable && targetServers.some((s) => s.sandboxable && !s.blocked && !s.sandboxEnabled);
+      const canToggleRemote = targetServers.some((s) => !s.sandboxable && !s.blocked);
+      const steps: Array<() => Promise<unknown>> = [];
+      if (canToggleLocal) {
+        steps.push(() =>
+          rpc().enableAllLocal(target === "all" ? {} : { scope, target }, opts),
+        );
+      }
+      if (canToggleRemote) {
+        steps.push(() =>
+          rpc().blockAllRemote(target === "all" ? {} : { scope, target }, opts),
+        );
+      }
+      const label =
+        target === "all" ? "all MCP servers" : `${target} MCP servers`;
+      return runAction(`protect ${label}`, () =>
+        runBulk(steps, `Protected ${label} (sandboxed local, blocked remote)`),
+      );
+    };
+
+    const unprotectAllServersAction = (
+      current: McpSandboxStatusPayload,
+      opts: ReturnType<typeof rpcOptions>,
+      target: "all" | "global" | "project" = "all",
+    ) => {
+      const scope = target === "project" ? "project" : "global";
+      const targetServers = serversInTarget(current, current.servers, target);
+      const canToggleLocal =
+        current.srtAvailable && targetServers.some((s) => s.sandboxable && s.sandboxEnabled);
+      const blockedLocal = targetServers.filter((s) => s.sandboxable && s.blocked).length;
+      const blockedRemote = targetServers.filter((s) => !s.sandboxable && s.blocked).length;
+      const steps: Array<() => Promise<unknown>> = [];
+      if (canToggleLocal) {
+        steps.push(() =>
+          rpc().disableAllLocal(target === "all" ? {} : { scope, target }, opts),
+        );
+      }
+      if (blockedLocal > 0) {
+        steps.push(() => rpc().unblockAll(target === "all" ? {} : { scope, target }, opts));
+      } else if (blockedRemote > 0) {
+        steps.push(() =>
+          rpc().unblockAllRemote(target === "all" ? {} : { scope, target }, opts),
+        );
+      }
+      const label =
+        target === "all" ? "all MCP servers" : `${target} MCP servers`;
+      return runAction(`disable ${label} protection`, () =>
+        runBulk(steps, `Disabled protection for ${label}`),
+      );
     };
 
     const showToast = (variant: "default" | "success" | "error", description: string) => {
@@ -832,11 +1125,29 @@ export default Plugin.define({
       }
     };
 
+    const refreshTabStatus = async (directory: string, notifyOnError = false) => {
+      try {
+        const raw = await ctx.client.rpc(McpSandboxRpc).status({}, rpcOptions(directory));
+        if (ctx.signal.aborted || !isRecord(raw)) return;
+        if (activeTab() === directory) {
+          setTabStatus(raw as unknown as McpSandboxStatusPayload);
+        }
+      } catch (error) {
+        if (notifyOnError) {
+          showToast("error", `Failed to load project MCP sandbox status: ${formatRpcError(error)}`);
+        }
+      }
+    };
+
     const refreshStatus = async (notifyOnError = false) => {
       try {
         const raw = await ctx.client.rpc(McpSandboxRpc).status({}, rpcOptions());
         if (ctx.signal.aborted) return;
         applyStatus(raw);
+        const tab = activeTab();
+        if (tab !== "global" && tab !== currentProjectDir()) {
+          await refreshTabStatus(tab, notifyOnError);
+        }
       } catch (error) {
         if (notifyOnError) {
           showToast("error", `Failed to load MCP sandbox status: ${formatRpcError(error)}`);
@@ -850,7 +1161,13 @@ export default Plugin.define({
       try {
         const res = parseActionResult(await fn());
         if (ctx.signal.aborted) return false;
-        if (res.status) applyStatus(res.status);
+        if (res.status) {
+          if (isProjectTab() && activeTab() !== currentProjectDir()) {
+            setTabStatus(res.status);
+          } else {
+            applyStatus(res.status);
+          }
+        }
         showToast(res.ok ? "success" : "error", res.message);
         return res.ok;
       } catch (error) {
@@ -1301,10 +1618,23 @@ export default Plugin.define({
       );
     };
 
+    const serverScopeLabel = (
+      stat: McpSandboxStatusPayload,
+      server: McpSandboxStatusPayload["servers"][number],
+    ): string | undefined => {
+      const hasProjOverride = (stat.projectOverrideKeys ?? []).includes(`servers.${server.name}`);
+      if (hasProjOverride && server.definedIn === "global") return "Global + Project";
+      if (hasProjOverride || server.definedIn === "project") return "Project";
+      if (server.definedIn === "both") return "Global + Project";
+      if (server.definedIn === "global") return "Global";
+      return undefined;
+    };
+
     const ServerRowCard = (props: {
       id?: string;
       name: string;
       badge: { tone: BadgeTone; label: string };
+      scopeLabel?: string;
       subtitle: string;
       error?: string;
       subActions?: unknown;
@@ -1333,6 +1663,12 @@ export default Plugin.define({
             <div style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
               <strong style={{ "font-size": "13px" }}>{props.name}</strong>
               <StatusBadge tone={props.badge.tone} label={props.badge.label} dot />
+              <Show when={props.scopeLabel}>
+                <StatusBadge
+                  tone={props.scopeLabel === "Global" ? "neutral" : "caution"}
+                  label={props.scopeLabel!}
+                />
+              </Show>
             </div>
             <div
               style={{
@@ -1345,24 +1681,6 @@ export default Plugin.define({
             >
               {props.subtitle}
             </div>
-            <Show when={props.error}>
-              <div style={{ "font-size": "11px", color: PALETTE.danger.color, "margin-top": "3px" }}>
-                {props.error}
-              </div>
-            </Show>
-            <Show when={props.subActions}>
-              <div
-                style={{
-                  display: "flex",
-                  gap: "6px",
-                  "align-items": "center",
-                  "flex-wrap": "wrap",
-                  "margin-top": "8px",
-                }}
-              >
-                {props.subActions as never}
-              </div>
-            </Show>
           </div>
           <div
             style={{
@@ -1378,15 +1696,31 @@ export default Plugin.define({
             {props.actions as never}
           </div>
         </div>
+        <Show when={props.error}>
+          <CollapsibleErrorNote ui={ctx.ui} error={props.error!} monoFont={monoFont()} />
+        </Show>
+        <Show when={props.subActions}>
+          <div
+            style={{
+              display: "flex",
+              gap: "6px",
+              "align-items": "center",
+              "flex-wrap": "wrap",
+            }}
+          >
+            {props.subActions as never}
+          </div>
+        </Show>
         {props.children as never}
       </div>
     );
 
     const LocalServerRow = (props: { name: string; isFirst: boolean }) => {
-      const server = () => localServers().find((s) => s.name === props.name);
+      const server = () =>
+        displayedStatus().servers.find((s) => s.sandboxable && s.name === props.name);
       const [expanded, setExpanded] = createSignal(false);
       const [draft, setDraft] = createSignal<SrtProfileConfig>(
-        cloneProfile(server()?.config ?? status().template),
+        cloneProfile(server()?.config ?? displayedStatus().template),
       );
       const [dirty, setDirty] = createSignal(false);
       const [showJson, setShowJson] = createSignal(false);
@@ -1409,14 +1743,14 @@ export default Plugin.define({
 
       const isDefault = () => {
         const current = server();
-        return Boolean(current && !dirty() && profilesEqual(current.config, status().template));
+        return Boolean(current && !dirty() && profilesEqual(current.config, displayedStatus().template));
       };
 
       const loadLogs = async (filter: SandboxLogFilter = logFilter()) => {
         try {
           const raw = await rpc().getServerLogs(
             { name: props.name, filter, limit: 150 },
-            rpcOptions(),
+            targetRpcOptions(),
           );
           if (ctx.signal.aborted || !isRecord(raw)) return;
           setLogs(raw as unknown as ServerLogsPayload);
@@ -1427,7 +1761,7 @@ export default Plugin.define({
 
       const clearLogs = async () => {
         try {
-          const raw = await rpc().clearServerLogs({ name: props.name }, rpcOptions());
+          const raw = await rpc().clearServerLogs({ name: props.name }, targetRpcOptions());
           if (ctx.signal.aborted) return;
           const msg = isRecord(raw) && typeof raw.message === "string" ? raw.message : "Logs cleared";
           showToast("success", msg);
@@ -1443,7 +1777,7 @@ export default Plugin.define({
 
         if (mode === "blocked") {
           void runAction(`block ${props.name}`, () =>
-            rpc().blockServer({ name: props.name, blocked: true }, rpcOptions()),
+            rpc().blockServer({ name: props.name, blocked: true, scope: scopeParam() }, targetRpcOptions()),
           );
           return;
         }
@@ -1454,11 +1788,17 @@ export default Plugin.define({
           async () => {
             if (current.blocked) {
               const unblocked = parseActionResult(
-                await rpc().blockServer({ name: props.name, blocked: false }, rpcOptions()),
+                await rpc().blockServer(
+                  { name: props.name, blocked: false, scope: scopeParam() },
+                  targetRpcOptions(),
+                ),
               );
               if (!unblocked.ok) return unblocked;
             }
-            return rpc().toggleServer({ name: props.name, enabled: wantSandbox }, rpcOptions());
+            return rpc().toggleServer(
+              { name: props.name, enabled: wantSandbox, scope: scopeParam() },
+              targetRpcOptions(),
+            );
           },
         ).then((ok) => {
           if (ok && logsExpanded()) void loadLogs();
@@ -1483,6 +1823,7 @@ export default Plugin.define({
                 id={props.isFirst ? "servers" : undefined}
                 name={props.name}
                 badge={badge()}
+                scopeLabel={serverScopeLabel(displayedStatus(), current())}
                 subtitle={`${current().command ? current().command!.join(" ") : "local command"} · ${current().runtimeStatus}`}
                 error={current().runtimeError}
                 subActions={
@@ -1529,8 +1870,8 @@ export default Plugin.define({
                           value: "sandboxed",
                           label: "Sandboxed",
                           tone: "safe",
-                          disabled: !status().srtAvailable,
-                          tooltip: status().srtAvailable
+                          disabled: !displayedStatus().srtAvailable,
+                          tooltip: displayedStatus().srtAvailable
                             ? "Run inside an isolated sandbox (recommended)"
                             : "Sandbox runtime is unavailable",
                         },
@@ -1592,7 +1933,7 @@ export default Plugin.define({
                         disabled={busy() || (isDefault() && !dirty())}
                         onClick={() => {
                           void runAction(`reset ${props.name} to default rules`, () =>
-                            rpc().applyTemplateToServer({ name: props.name }, rpcOptions()),
+                            rpc().applyTemplateToServer({ name: props.name, scope: scopeParam() }, targetRpcOptions()),
                           ).then((ok) => {
                             if (ok) {
                               setDirty(false);
@@ -1614,8 +1955,9 @@ export default Plugin.define({
                                 name: props.name,
                                 config: draft(),
                                 enabled: current().sandboxEnabled,
+                                scope: scopeParam(),
                               },
-                              rpcOptions(),
+                              targetRpcOptions(),
                             ),
                           ).then((ok) => {
                             if (ok) {
@@ -1691,11 +2033,95 @@ export default Plugin.define({
         },
         {
           id: "show-header-button",
-          title: "Show header toggle button",
-          description: "Show the MCP Sandbox toggle button in the window header",
+          title: "Show header status icon",
+          description: "Show the MCP Sandbox status indicator icon in the window header",
         },
       ],
-      render: () => (
+      render: () => {
+        const selectTab = (tab: string) => {
+          setActiveTab(tab);
+          if (tab !== "global" && tab !== currentProjectDir()) {
+            void refreshTabStatus(tab);
+          }
+        };
+        const projects = () => knownProjects();
+        const currentTab = () => activeTab();
+        const resetProjectKey = (key: string) =>
+          runAction("reset project setting", () =>
+            rpc().resetProjectOverrides({ resetKeys: [key] }, targetRpcOptions()),
+          );
+        const resetAllProjectOverrides = () =>
+          runAction("reset project overrides", () =>
+            rpc().resetProjectOverrides({}, targetRpcOptions()),
+          );
+        const tabStat = () => displayedStatus();
+        const tabServers = () => {
+          const stat = tabStat();
+          return serversInTarget(stat, stat.servers, isProjectTab() ? "project" : "all");
+        };
+        const tabLocalServers = () => tabServers().filter((s) => s.sandboxable);
+        const tabRemoteServers = () => tabServers().filter((s) => !s.sandboxable);
+        const tabBlockedLocalCount = () => tabLocalServers().filter((s) => s.blocked).length;
+        const tabBlockedRemoteCount = () => tabRemoteServers().filter((s) => !s.sandboxable && s.blocked).length;
+        const tabSandboxedCount = () => tabLocalServers().filter((s) => s.sandboxEnabled && !s.blocked).length;
+        const tabCustomLocalCount = () =>
+          tabLocalServers().filter((s) => !profilesEqual(s.config, tabStat().template)).length;
+        const tabTotalBlockedCount = () => tabBlockedLocalCount() + tabBlockedRemoteCount();
+        const tabShowBubble = () =>
+          isUnconfiguredProjectTab()
+            ? false
+            : isProjectTab()
+              ? tabStat().showBubble
+              : (tabStat().globalConfig?.showBubble ?? tabStat().showBubble);
+        const tabShowHeaderButton = () =>
+          isUnconfiguredProjectTab()
+            ? false
+            : isProjectTab()
+              ? tabStat().showHeaderButton
+              : (tabStat().globalConfig?.showHeaderButton ?? tabStat().showHeaderButton);
+        const tabLoadProjectConfig = () =>
+          isUnconfiguredProjectTab()
+            ? false
+            : (tabStat().globalConfig?.loadProjectConfig ?? tabStat().loadProjectConfig ?? false);
+
+        const scopeTabStyle = (active: boolean) => ({
+          display: "inline-flex",
+          "align-items": "center",
+          gap: "6px",
+          padding: "7px 12px",
+          "font-size": "12px",
+          "font-weight": active ? "600" : "500",
+          "line-height": "1.2",
+          "white-space": "nowrap" as const,
+          "flex-shrink": "0",
+          cursor: "pointer",
+          "border-radius": "7px 7px 0 0",
+          border: active ? "1px solid var(--border-weak-base)" : "1px solid transparent",
+          "border-bottom": active
+            ? "1px solid var(--surface-base, var(--background-base))"
+            : "1px solid transparent",
+          "margin-bottom": "-1px",
+          background: active ? "var(--surface-base, var(--background-base))" : "transparent",
+          color: "inherit",
+          opacity: active ? 1 : 0.72,
+        });
+        let tablistRef: HTMLDivElement | undefined;
+        const tabIds = () => ["global", ...projects().map((p) => p.directory)];
+        const activeTabIndex = () => {
+          const idx = tabIds().indexOf(currentTab());
+          return idx >= 0 ? idx : 0;
+        };
+        const stepTab = (delta: -1 | 1) => {
+          const ids = tabIds();
+          const nextIdx = activeTabIndex() + delta;
+          if (nextIdx < 0 || nextIdx >= ids.length) return;
+          selectTab(ids[nextIdx]);
+          const tabs = tablistRef?.querySelectorAll?.('[role="tab"]');
+          const target = tabs?.[nextIdx] as HTMLElement | undefined;
+          target?.scrollIntoView?.({ behavior: "smooth", block: "nearest", inline: "nearest" });
+        };
+
+        return (
         <div style={{ display: "flex", "flex-direction": "column", gap: "14px", padding: "12px 0" }}>
           {/* 1. Status Hero */}
           <SettingsCard>
@@ -1703,7 +2129,7 @@ export default Plugin.define({
               ui={ctx.ui}
               icon="mcp"
               title="MCP Sandbox"
-              badge={{ ...heroBadge(), dot: true }}
+              badge={{ ...heroBadge(), dot: heroBadge().tone !== "neutral" }}
               description="Controls external tool servers (MCPs) and isolates local ones in a protective sandbox."
               actions={
                 <ctx.ui.Tooltip value="Refresh server list and status">
@@ -1720,15 +2146,15 @@ export default Plugin.define({
               }
             />
 
-            <Show when={status().configError}>
+            <Show when={tabStat().configError}>
               <CalloutBanner
                 tone="danger"
                 title="Configuration error — servers blocked for safety"
-                message={status().configError!}
+                message={tabStat().configError!}
               />
             </Show>
 
-            <Show when={!status().srtAvailable}>
+            <Show when={!tabStat().srtAvailable}>
               <CalloutBanner
                 tone="caution"
                 title="Sandbox runtime unavailable"
@@ -1740,16 +2166,16 @@ export default Plugin.define({
               <StatPill
                 label="Local servers"
                 value={
-                  status().localCount > 0
-                    ? `${status().sandboxedCount} / ${status().localCount} sandboxed`
+                  tabLocalServers().length > 0
+                    ? `${tabSandboxedCount()} / ${tabLocalServers().length} sandboxed`
                     : "None configured"
                 }
                 tone={
-                  status().localCount === 0
+                  tabLocalServers().length === 0
                     ? "neutral"
-                    : status().sandboxedCount === status().localCount
+                    : tabSandboxedCount() === tabLocalServers().length
                       ? "safe"
-                      : status().sandboxedCount > 0
+                      : tabSandboxedCount() > 0
                         ? "caution"
                         : "danger"
                 }
@@ -1757,22 +2183,22 @@ export default Plugin.define({
               <StatPill
                 label="Remote servers"
                 value={
-                  status().remoteCount > 0
-                    ? `${status().remoteCount} (${blockedRemoteCount()} blocked)`
+                  tabRemoteServers().length > 0
+                    ? `${tabRemoteServers().length} (${tabBlockedRemoteCount()} blocked)`
                     : "None configured"
                 }
                 tone={
-                  status().remoteCount === 0
+                  tabRemoteServers().length === 0
                     ? "neutral"
-                    : blockedRemoteCount() === status().remoteCount
+                    : tabBlockedRemoteCount() === tabRemoteServers().length
                       ? "safe"
                       : "caution"
                 }
               />
               <StatPill
                 label="Blocked overall"
-                value={`${totalBlockedCount()} of ${status().servers.length}`}
-                tone={totalBlockedCount() > 0 ? "danger" : "neutral"}
+                value={`${tabTotalBlockedCount()} of ${tabServers().length}`}
+                tone={tabTotalBlockedCount() > 0 ? "danger" : "neutral"}
               />
             </div>
 
@@ -1786,9 +2212,14 @@ export default Plugin.define({
               <ctx.ui.Button
                 variant="danger"
                 size="small"
-                disabled={busy() || status().servers.length === 0}
+                disabled={busy() || tabServers().length === 0}
                 onClick={() =>
-                  void runAction("block all MCP servers", () => rpc().blockAll({}, rpcOptions()))
+                  void runAction("block all MCP servers", () =>
+                    rpc().blockAll(
+                      isProjectTab() ? { scope: "project", target: "project" } : {},
+                      targetRpcOptions(),
+                    ),
+                  )
                 }
               >
                 Block all servers
@@ -1796,10 +2227,13 @@ export default Plugin.define({
               <ctx.ui.Button
                 variant="neutral"
                 size="small"
-                disabled={busy() || totalBlockedCount() === 0}
+                disabled={busy() || tabTotalBlockedCount() === 0}
                 onClick={() =>
                   void runAction("unblock all MCP servers", () =>
-                    rpc().unblockAll({}, rpcOptions()),
+                    rpc().unblockAll(
+                      isProjectTab() ? { scope: "project", target: "project" } : {},
+                      targetRpcOptions(),
+                    ),
                   )
                 }
               >
@@ -1808,217 +2242,196 @@ export default Plugin.define({
             </SettingRow>
           </SettingsCard>
 
-          {/* 2. Local MCP Servers */}
-          <SettingsCard id="bulk-actions">
-            <CardHeader
-              ui={ctx.ui}
-              icon="server"
-              title={`Local MCP Servers (${localServers().length})`}
-              description="Run on your computer. Set each server to Sandboxed (recommended), No sandbox, or Blocked."
-              tip="Local MCP servers run as programs on your computer, so MCP Sandbox can restrict which files and websites they can touch."
-              actions={
-                <Show when={localServers().length > 0}>
-                  <>
-                    <ctx.ui.Button
-                      variant="contrast"
-                      size="small"
-                      disabled={busy() || !status().srtAvailable || localServers().length === 0}
-                      onClick={() =>
-                        void runAction("sandbox all local MCP servers", () =>
-                          rpc().enableAllLocal({}, rpcOptions()),
-                        )
-                      }
-                    >
-                      Sandbox all
-                    </ctx.ui.Button>
-                    <ctx.ui.Button
-                      variant="neutral"
-                      size="small"
-                      disabled={busy() || status().sandboxedCount === 0}
-                      onClick={() =>
-                        void runAction("unsandbox all local MCP servers", () =>
-                          rpc().disableAllLocal({}, rpcOptions()),
-                        )
-                      }
-                    >
-                      Unsandbox all
-                    </ctx.ui.Button>
-                  </>
-                </Show>
-              }
-            />
+          <Show when={projects().length > 0}>
+            <div style={{ "font-size": "12px", opacity: 0.72 }}>
+              Switch between your global settings and each project's settings.
+            </div>
+          </Show>
 
-            <Show
-              when={localServers().length > 0}
-              fallback={
-                <div
-                  id="servers"
-                  style={{
-                    ...ITEM_CARD_STYLE,
-                    "font-size": "12px",
-                    opacity: 0.72,
-                  }}
-                >
-                  No local MCP servers found. When you add a local MCP server to OpenCode, it will appear here so you can sandbox or block it in one click.
-                </div>
-              }
+          {/* Scope tabs: Global + per-project (single scrollable line with prev/next buttons) */}
+          <div
+            style={{
+              display: "flex",
+              "align-items": "center",
+              gap: "4px",
+              "border-bottom": "1px solid var(--border-weak-base)",
+            }}
+          >
+            <button
+              type="button"
+              aria-label="Previous tab"
+              disabled={activeTabIndex() <= 0}
+              onClick={() => stepTab(-1)}
+              style={{
+                display: "inline-flex",
+                "align-items": "center",
+                "justify-content": "center",
+                padding: "6px 8px",
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                cursor: activeTabIndex() <= 0 ? "default" : "pointer",
+                opacity: activeTabIndex() <= 0 ? 0.3 : 0.8,
+                "flex-shrink": 0,
+              }}
             >
-              <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
-                <For each={localServers().map((s) => s.name)}>
-                  {(name, idx) => <LocalServerRow name={name} isFirst={idx() === 0} />}
-                </For>
-              </div>
-              <Show when={blockedLocalCount() > 0}>
-                <div style={{ "font-size": "12px", opacity: 0.7 }}>
-                  {`${blockedLocalCount()} local server(s) currently blocked. Switch them to Sandboxed or No sandbox to re-enable.`}
-                </div>
-              </Show>
-            </Show>
-          </SettingsCard>
-
-          {/* 3. Remote MCP Servers (same card layout & row design as Local!) */}
-          <SettingsCard id="remote-servers">
-            <CardHeader
-              ui={ctx.ui}
-              icon="globe"
-              title={`Remote MCP Servers (${remoteServers().length})`}
-              description="Run on external cloud services. They cannot be sandboxed locally, so you can choose Allowed or Blocked."
-              tip="Remote servers run over the internet on someone else's computer. Because they don't run locally, OS sandboxing cannot wrap them — blocking prevents OpenCode from calling them."
-              actions={
-                <Show when={remoteServers().length > 0}>
-                  <>
-                    <ctx.ui.Button
-                      variant="danger"
-                      size="small"
-                      disabled={busy() || blockedRemoteCount() === remoteServers().length}
-                      onClick={() =>
-                        void runAction("block all remote MCP servers", () =>
-                          rpc().blockAllRemote({}, rpcOptions()),
-                        )
-                      }
-                    >
-                      Block all remote
-                    </ctx.ui.Button>
-                    <ctx.ui.Button
-                      variant="neutral"
-                      size="small"
-                      disabled={busy() || blockedRemoteCount() === 0}
-                      onClick={() =>
-                        void runAction("unblock all remote MCP servers", () =>
-                          rpc().unblockAllRemote({}, rpcOptions()),
-                        )
-                      }
-                    >
-                      Unblock all remote
-                    </ctx.ui.Button>
-                  </>
-                </Show>
-              }
-            />
-
-            <SettingRow
-              ui={ctx.ui}
-              id="block-remote-default"
-              title="Block new remote servers automatically"
-              description="Automatically block any newly added remote MCP servers until you explicitly allow them."
-              divided
-            >
-              <ctx.ui.Switch
-                label="Block remote MCP servers by default"
-                hideLabel
-                checked={status().blockRemoteByDefault === true}
-                disabled={busy()}
-                onChange={(checked) =>
-                  void runAction(
-                    checked ? "enable default remote blocking" : "disable default remote blocking",
-                    () => rpc().setBlockRemoteByDefault({ block: checked }, rpcOptions()),
-                  )
+              <ctx.ui.Icon name="chevron-left" size="small" />
+            </button>
+            <div
+              ref={tablistRef}
+              role="tablist"
+              class="opencode-scope-tablist"
+              onWheel={(e) => {
+                if (e.deltaY !== 0 && e.deltaX === 0) {
+                  e.currentTarget.scrollLeft += e.deltaY;
+                  e.preventDefault();
                 }
-              />
-            </SettingRow>
-
-            <Show
-              when={remoteServers().length > 0}
-              fallback={
-                <div
-                  style={{
-                    ...ITEM_CARD_STYLE,
-                    "font-size": "12px",
-                    opacity: 0.72,
-                  }}
-                >
-                  No remote MCP servers configured.
-                </div>
-              }
+              }}
+              style={{
+                display: "flex",
+                "align-items": "flex-end",
+                gap: "2px",
+                flex: "1 1 auto",
+                "min-width": 0,
+                "flex-wrap": "nowrap",
+                "overflow-x": "auto",
+                "overflow-y": "hidden",
+                "scrollbar-width": "none",
+                "padding-top": "2px",
+              }}
             >
-              <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
-                <For each={remoteServers()}>
-                  {(server) => (
-                    <ServerRowCard
-                      name={server.name}
-                      badge={{
-                        tone: server.blocked ? "danger" : "caution",
-                        label: server.blocked ? "Blocked" : "Allowed",
-                      }}
-                      subtitle={`${server.url ?? "Remote server"} · ${server.runtimeStatus}`}
-                      actions={
-                        <>
-                          <SegmentedControl
-                            ui={ctx.ui}
-                            value={server.blocked ? "blocked" : "allowed"}
-                            disabled={busy()}
-                            options={[
-                              {
-                                value: "allowed",
-                                label: "Allowed",
-                                tone: "caution",
-                                tooltip: "Allow OpenCode to connect to this remote server",
-                              },
-                              {
-                                value: "blocked",
-                                label: "Blocked",
-                                tone: "open",
-                                tooltip: "Completely block this remote server",
-                              },
-                            ]}
-                            onChange={(next) =>
-                              void runAction(
-                                next === "blocked" ? `block ${server.name}` : `unblock ${server.name}`,
-                                () =>
-                                  rpc().blockServer(
-                                    { name: server.name, blocked: next === "blocked" },
-                                    rpcOptions(),
-                                  ),
-                              )
-                            }
-                          />
-                          <UninstallButton name={server.name} />
-                        </>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={currentTab() === "global"}
+                style={scopeTabStyle(currentTab() === "global")}
+                onClick={() => selectTab("global")}
+              >
+                <ctx.ui.Icon name="settings-gear" size="small" />
+                <span>Global</span>
+              </button>
+              <For each={projects()}>
+                {(proj) => (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={currentTab() === proj.directory}
+                    style={scopeTabStyle(currentTab() === proj.directory)}
+                    onClick={() => selectTab(proj.directory)}
+                  >
+                    <ctx.ui.Icon name="folder" size="small" />
+                    <span>{proj.isCurrent ? `${proj.name} (Current)` : proj.name}</span>
+                  </button>
+                )}
+              </For>
+            </div>
+            <button
+              type="button"
+              aria-label="Next tab"
+              disabled={activeTabIndex() >= tabIds().length - 1}
+              onClick={() => stepTab(1)}
+              style={{
+                display: "inline-flex",
+                "align-items": "center",
+                "justify-content": "center",
+                padding: "6px 8px",
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                cursor: activeTabIndex() >= tabIds().length - 1 ? "default" : "pointer",
+                opacity: activeTabIndex() >= tabIds().length - 1 ? 0.3 : 0.8,
+                "flex-shrink": 0,
+              }}
+            >
+              <ctx.ui.Icon name="chevron-right" size="small" />
+            </button>
+          </div>
+
+          <Show when={isProjectTab()}>
+            <SettingsCard
+              border={`1px solid rgba(${PALETTE.info.rgb}, 0.35)`}
+              background={`rgba(${PALETTE.info.rgb}, 0.06)`}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  "justify-content": "space-between",
+                  "align-items": "center",
+                  gap: "12px",
+                  "flex-wrap": "wrap",
+                }}
+              >
+                <div style={{ flex: "1 1 240px" }}>
+                  <div style={{ display: "flex", "align-items": "center", gap: "8px", "font-weight": 600, "font-size": "13px" }}>
+                    <span>
+                      {isUnconfiguredProjectTab() ? "No project-level configuration: " : "Project overrides: "}
+                      {projectDisplayName(
+                        currentTab(),
+                        projects().find((p) => p.directory === currentTab())?.name,
+                      )}
+                    </span>
+                    <StatusBadge
+                      tone={(tabStat().projectOverrideKeys ?? []).length > 0 ? "caution" : "neutral"}
+                      label={
+                        isUnconfiguredProjectTab()
+                          ? "Not configured"
+                          : (tabStat().projectOverrideKeys ?? []).length > 0
+                            ? `${tabStat().projectOverrideKeys!.length} overridden`
+                            : "Inheriting global"
                       }
                     />
-                  )}
-                </For>
+                  </div>
+                  <div
+                    style={{
+                      "font-size": "11px",
+                      opacity: 0.72,
+                      "margin-top": "3px",
+                      "font-family": monoFont(),
+                    }}
+                  >
+                    {isUnconfiguredProjectTab()
+                      ? `No ${tabStat().projectConfigPath || ".opencode/mcp-sandbox.json"} yet — inherits all Global settings.`
+                      : tabStat().projectConfigPath || `${currentTab()}/.opencode/mcp-sandbox.json`}
+                  </div>
+                </div>
+                <Show when={(tabStat().projectOverrideKeys ?? []).length > 0}>
+                  <ctx.ui.Button
+                    variant="neutral"
+                    size="small"
+                    disabled={busy()}
+                    onClick={() => void resetAllProjectOverrides()}
+                  >
+                    Reset all overrides
+                  </ctx.ui.Button>
+                </Show>
               </div>
-            </Show>
-          </SettingsCard>
+              <Show when={!(tabStat().globalConfig?.loadProjectConfig ?? tabStat().loadProjectConfig ?? false)}>
+                <div style={{ "font-size": "12px", color: PALETTE.caution.color, "margin-top": "4px" }}>
+                  Per-project overrides are currently disabled in Global settings ('Let projects add stricter rules' is off).
+                </div>
+              </Show>
+            </SettingsCard>
+          </Show>
 
-          {/* 4. Default Sandbox Rules (Template) */}
+{/* 2. Default Sandbox Rules (Template) */}
           <SettingsCard id="template">
             <CardHeader
               ui={ctx.ui}
               icon="sliders"
               title="Default Sandbox Rules"
               badge={
-                templateDirty()
-                  ? { label: "Unsaved changes", tone: "caution" }
-                  : activeTemplatePreset()
-                    ? { label: PRESET_COPY[activeTemplatePreset()!].title, tone: "safe" }
-                    : { label: "Custom", tone: "neutral" }
+                isUnconfiguredProjectTab()
+                  ? { label: "Not configured", tone: "neutral" }
+                  : templateDirty()
+                    ? { label: "Unsaved changes", tone: "caution" }
+                    : activeTemplatePreset()
+                      ? { label: PRESET_COPY[activeTemplatePreset()!].title, tone: "safe" }
+                      : { label: "Custom", tone: "neutral" }
               }
               description="Starting rules used whenever you sandbox a local server. Pick a preset or customize the rules below."
               actions={
                 <>
-                  <Show when={localServers().length > 0}>
+                  <Show when={tabLocalServers().length > 0}>
                     <ctx.ui.Tooltip value="Overwrite every local server's custom rules with these default rules">
                       <ctx.ui.Button
                         variant="neutral"
@@ -2026,12 +2439,12 @@ export default Plugin.define({
                         disabled={busy()}
                         onClick={() =>
                           void runAction("apply default rules to all local MCP servers", () =>
-                            rpc().applyTemplateToAll({}, rpcOptions()),
+                            rpc().applyTemplateToAll({ scope: scopeParam() }, targetRpcOptions()),
                           )
                         }
                       >
-                        {customLocalCount() > 0
-                          ? `Apply to all local (${customLocalCount()} customized)`
+                        {tabCustomLocalCount() > 0
+                          ? `Apply to all local (${tabCustomLocalCount()} customized)`
                           : "Apply to all local"}
                       </ctx.ui.Button>
                     </ctx.ui.Tooltip>
@@ -2061,8 +2474,8 @@ export default Plugin.define({
                       onClick={() => {
                         void runAction(`load ${copy.title} preset`, () =>
                           rpc().applyPresetToTemplate(
-                            { presetId: preset.id as PresetId },
-                            rpcOptions(),
+                            { presetId: preset.id as PresetId, scope: scopeParam() },
+                            targetRpcOptions(),
                           ),
                         ).then((ok) => {
                           if (ok) setTemplateDirty(false);
@@ -2104,7 +2517,7 @@ export default Plugin.define({
             <Show when={templateExpanded()}>
               <div style={{ "padding-top": "8px", "border-top": "1px solid var(--border-weak-base)" }}>
                 <ProfileEditor
-                  profile={templateDraft()}
+                  profile={effectiveTemplateDraft()}
                   onChange={(next) => {
                     setTemplateDirty(true);
                     setTemplateDraft(next);
@@ -2122,7 +2535,7 @@ export default Plugin.define({
                         size="small"
                         disabled={busy()}
                         onClick={() => {
-                          setTemplateDraft(cloneProfile(status().template));
+                          setTemplateDraft(cloneProfile(tabStat().template));
                           setTemplateDirty(false);
                         }}
                       >
@@ -2135,7 +2548,10 @@ export default Plugin.define({
                       disabled={busy()}
                       onClick={() => {
                         void runAction("save default rules", () =>
-                          rpc().updateTemplate({ template: templateDraft() }, rpcOptions()),
+                          rpc().updateTemplate(
+                            { template: templateDraft(), scope: scopeParam() },
+                            targetRpcOptions(),
+                          ),
                         ).then((ok) => {
                           if (ok) setTemplateDirty(false);
                         });
@@ -2149,270 +2565,523 @@ export default Plugin.define({
             </Show>
           </SettingsCard>
 
-          {/* 5. Display & Controls (identical across all 3 plugins) */}
-          <SettingsCard>
+{/* 3. Local MCP Servers */}
+          <SettingsCard id="bulk-actions">
             <CardHeader
               ui={ctx.ui}
-              icon="appearance"
-              title="Display & Controls"
-              description="Choose where quick shortcuts appear in OpenCode and open the raw configuration file."
-            />
-
-            <SettingRow
-              id="show-bubble"
-              title="Show prompt bubble"
-              description="Show the MCP Sandbox status bubble above the prompt box for quick per-server toggles."
-              divided
-            >
-              <ctx.ui.Switch
-                label="Show prompt bubble"
-                hideLabel
-                checked={status().servers.length > 0 && status().showBubble}
-                disabled={busy() || status().servers.length === 0}
-                onChange={(checked) =>
-                  void runAction(checked ? "show prompt bubble" : "hide prompt bubble", () =>
-                    rpc().setShowBubble({ show: checked }, rpcOptions()),
-                  )
-                }
-              />
-            </SettingRow>
-
-            <SettingRow
-              id="show-header-button"
-              title="Show header toggle button"
-              description="Show the MCP Sandbox button in the window header to quickly protect or unprotect all MCP servers."
-              divided
-            >
-              <ctx.ui.Switch
-                label="Show header toggle button"
-                hideLabel
-                checked={status().servers.length > 0 && status().showHeaderButton}
-                disabled={busy() || status().servers.length === 0}
-                onChange={(checked) =>
-                  void runAction(
-                    checked ? "show header toggle button" : "hide header toggle button",
-                    () => rpc().setShowHeaderButton({ show: checked }, rpcOptions()),
-                  )
-                }
-              />
-            </SettingRow>
-
-            <SettingRow
-              title="Configuration file"
-              description={
-                <span style={{ "font-family": monoFont(), "word-break": "break-all" }}>
-                  {status().configPath || "~/.config/opencode/mcp-sandbox.json"}
-                </span>
-              }
-              divided
-            >
-              <ctx.ui.Button
-                variant="neutral"
-                size="small"
-                icon="open-file"
-                disabled={!status().configPath}
-                onClick={() => void openConfigFile()}
-              >
-                Open mcp-sandbox.json
-              </ctx.ui.Button>
-            </SettingRow>
-          </SettingsCard>
-
-          {/* 6. Security Suite / Companion Plugins (identical across all 3 plugins) */}
-          <Show when={companions().length > 0}>
-            <SettingsCard
-              border={
-                missingCompanions().length > 0
-                  ? `1px solid rgba(${PALETTE.caution.rgb}, 0.45)`
-                  : undefined
-              }
-              background={
-                missingCompanions().length > 0
-                  ? `rgba(${PALETTE.caution.rgb}, 0.05)`
-                  : undefined
-              }
-            >
-              <CardHeader
-                ui={ctx.ui}
-                icon="shield"
-                title="OpenCode Security Suite"
-                badge={
-                  missingCompanions().length === 0
-                    ? { label: "Complete (3/3)", tone: "safe", dot: true }
-                    : { label: `${3 - missingCompanions().length}/3 installed`, tone: "caution" }
-                }
-                description={
-                  missingCompanions().length > 0
-                    ? "MCP Sandbox protects external MCP servers. Add the companion plugins below to also protect built-in file/terminal tools and stop accidental data leaks."
-                    : "All three companion security plugins are installed and working together."
-                }
-                actions={
+              icon="server"
+              title={`Local MCP Servers (${tabLocalServers().length})`}
+              description="Run on your computer. Set each server to Sandboxed (recommended), No sandbox, or Blocked."
+              tip="Local MCP servers run as programs on your computer, so MCP Sandbox can restrict which files and websites they can touch."
+              actions={
+                <Show when={tabLocalServers().length > 0}>
                   <>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy() || !tabStat().srtAvailable || tabLocalServers().length === 0}
+                      onClick={() =>
+                        void runAction("sandbox all local MCP servers", () =>
+                          rpc().enableAllLocal(
+                            isProjectTab() ? { scope: "project", target: "project" } : {},
+                            targetRpcOptions(),
+                          ),
+                        )
+                      }
+                    >
+                      Sandbox all
+                    </ctx.ui.Button>
                     <ctx.ui.Button
                       variant="neutral"
                       size="small"
-                      disabled={busy()}
+                      disabled={busy() || tabSandboxedCount() === 0}
                       onClick={() =>
-                        void runAction("check for plugin updates", async () => {
-                          const next = (await rpc().checkUpdates({}, rpcOptions())) as McpSandboxStatusPayload;
-                          const count = getOutdatedPlugins(next).length;
-                          return {
-                            ok: true,
-                            message:
-                              count > 0
-                                ? `${count} plugin update(s) available.`
-                                : "All installed security plugins are up to date.",
-                            status: next,
-                          };
-                        })
+                        void runAction("unsandbox all local MCP servers", () =>
+                          rpc().disableAllLocal(
+                            isProjectTab() ? { scope: "project", target: "project" } : {},
+                            targetRpcOptions(),
+                          ),
+                        )
                       }
                     >
-                      Check Updates
+                      Unsandbox all
                     </ctx.ui.Button>
-                    <Show when={status().selfUpdate?.updateAvailable}>
-                      <ctx.ui.Button
-                        variant="contrast"
-                        size="small"
-                        disabled={busy()}
-                        onClick={() =>
-                          void runAction("update opencode-mcp-sandbox", () =>
-                            rpc().updatePlugin({ id: "opencode-mcp-sandbox" }, rpcOptions()),
-                          )
-                        }
-                      >
-                        Update MCP Sandbox (v{status().selfUpdate?.latestVersion})
-                      </ctx.ui.Button>
-                    </Show>
-                    <Show when={outdatedPlugins().length > 1}>
-                      <ctx.ui.Button
-                        variant="contrast"
-                        size="small"
-                        disabled={busy()}
-                        onClick={() =>
-                          void runAction("update all security plugins", () =>
-                            rpc().updatePlugin({ id: "all" }, rpcOptions()),
-                          )
-                        }
-                      >
-                        Update All
-                      </ctx.ui.Button>
-                    </Show>
-                    <Show when={missingCompanions().length > 1}>
-                      <ctx.ui.Button
-                        variant="contrast"
-                        size="small"
-                        disabled={busy()}
-                        onClick={() =>
-                          void runAction("install companion plugins", () =>
-                            rpc().installCompanion({ id: "all" }, rpcOptions()),
-                          )
-                        }
-                      >
-                        Install Both
-                      </ctx.ui.Button>
-                    </Show>
                   </>
-                }
-              />
+                </Show>
+              }
+            />
 
-              <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
-                <For each={companions()}>
-                  {(comp) => {
-                    const badge = (): { label: string; tone: BadgeTone } =>
-                      comp.failedError
-                        ? { label: "Failed", tone: "danger" }
-                        : comp.pendingRestart
-                          ? { label: "Restart OpenCode", tone: "caution" }
-                          : comp.installed
-                            ? { label: "Installed", tone: "safe" }
-                            : { label: "Not installed", tone: "caution" };
-
-                    return (
-                      <div
-                        style={{
-                          ...ITEM_CARD_STYLE,
-                          display: "flex",
-                          "justify-content": "space-between",
-                          "align-items": "center",
-                          gap: "12px",
-                          "flex-wrap": "wrap",
-                        }}
-                      >
-                        <div style={{ flex: "1 1 260px" }}>
-                          <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-wrap": "wrap" }}>
-                            <strong style={{ "font-size": "13px" }}>{comp.title}</strong>
-                            <StatusBadge tone={badge().tone} label={badge().label} dot />
-                            <Show when={comp.installedVersion}>
-                              <span style={{ "font-size": "11px", opacity: 0.6 }}>
-                                v{comp.installedVersion}
-                              </span>
-                            </Show>
-                          </div>
-                          <div style={{ "font-size": "12px", opacity: 0.78, "margin-top": "3px", "line-height": "1.4" }}>
-                            {comp.installed ? comp.summary : comp.recommendation}
-                          </div>
-                          <Show when={comp.failedError}>
-                            <div style={{ "font-size": "11px", color: PALETTE.danger.color, "margin-top": "3px" }}>
-                              {comp.failedError}
-                            </div>
-                          </Show>
-                        </div>
-
-                        <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
-                          <Show when={comp.updateAvailable && comp.latestVersion}>
-                            <ctx.ui.Button
-                              variant="contrast"
-                              size="small"
-                              disabled={busy()}
-                              onClick={() =>
-                                void runAction(`update ${comp.title}`, () =>
-                                  rpc().updatePlugin({ id: comp.id }, rpcOptions()),
-                                )
-                              }
-                            >
-                              Update to v{comp.latestVersion}
-                            </ctx.ui.Button>
-                          </Show>
-                          <ctx.ui.Button
-                            variant="neutral"
-                            size="small"
-                            icon="github"
-                            onClick={() => void ctx.system.openExternal(comp.repoUrl)}
-                          >
-                            GitHub
-                          </ctx.ui.Button>
-                          <ctx.ui.Button
-                            variant="neutral"
-                            size="small"
-                            icon="cube"
-                            onClick={() => void ctx.system.openExternal(comp.npmUrl)}
-                          >
-                            npm
-                          </ctx.ui.Button>
-                          <Show when={!comp.installed}>
-                            <ctx.ui.Button
-                              variant="contrast"
-                              size="small"
-                              disabled={busy()}
-                              onClick={() =>
-                                void runAction(`install ${comp.title}`, () =>
-                                  rpc().installCompanion({ id: comp.id }, rpcOptions()),
-                                )
-                              }
-                            >
-                              Install {comp.title}
-                            </ctx.ui.Button>
-                          </Show>
-                        </div>
-                      </div>
-                    );
+            <Show
+              when={tabLocalServers().length > 0}
+              fallback={
+                <div
+                  id="servers"
+                  style={{
+                    ...ITEM_CARD_STYLE,
+                    "font-size": "12px",
+                    opacity: 0.72,
                   }}
+                >
+                  {isProjectTab()
+                    ? "No project-level local MCP servers configured."
+                    : "No local MCP servers found. When you add a local MCP server to OpenCode, it will appear here so you can sandbox or block it in one click."}
+                </div>
+              }
+            >
+              <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+                <For each={tabLocalServers().map((s) => s.name)}>
+                  {(name, idx) => <LocalServerRow name={name} isFirst={idx() === 0} />}
                 </For>
               </div>
-            </SettingsCard>
-          </Show>
+              <Show when={tabBlockedLocalCount() > 0}>
+                <div style={{ "font-size": "12px", opacity: 0.7 }}>
+                  {`${tabBlockedLocalCount()} local server(s) currently blocked. Switch them to Sandboxed or No sandbox to re-enable.`}
+                </div>
+              </Show>
+            </Show>
+          </SettingsCard>
 
-          {/* 7. Links */}
+{/* 4. Remote MCP Servers (same card layout & row design as Local!) */}
+          <SettingsCard id="remote-servers">
+            <CardHeader
+              ui={ctx.ui}
+              icon="globe"
+              title={`Remote MCP Servers (${tabRemoteServers().length})`}
+              description="Run on external cloud services. They cannot be sandboxed locally, so you can choose Allowed or Blocked."
+              tip="Remote servers run over the internet on someone else's computer. Because they don't run locally, OS sandboxing cannot wrap them — blocking prevents OpenCode from calling them."
+              actions={
+                <Show when={tabRemoteServers().length > 0}>
+                  <>
+                    <ctx.ui.Button
+                      variant="danger"
+                      size="small"
+                      disabled={busy() || tabBlockedRemoteCount() === tabRemoteServers().length}
+                      onClick={() =>
+                        void runAction("block all remote MCP servers", () =>
+                          rpc().blockAllRemote(
+                            isProjectTab() ? { scope: "project", target: "project" } : {},
+                            targetRpcOptions(),
+                          ),
+                        )
+                      }
+                    >
+                      Block all remote
+                    </ctx.ui.Button>
+                    <ctx.ui.Button
+                      variant="neutral"
+                      size="small"
+                      disabled={busy() || tabBlockedRemoteCount() === 0}
+                      onClick={() =>
+                        void runAction("unblock all remote MCP servers", () =>
+                          rpc().unblockAllRemote(
+                            isProjectTab() ? { scope: "project", target: "project" } : {},
+                            targetRpcOptions(),
+                          ),
+                        )
+                      }
+                    >
+                      Unblock all remote
+                    </ctx.ui.Button>
+                  </>
+                </Show>
+              }
+            />
+
+            {/* Global-only: the project tab has no per-project default-remote-block switch. */}
+            <Show when={!isProjectTab()}>
+              <SettingRow
+                ui={ctx.ui}
+                id="block-remote-default"
+                title="Block new remote servers automatically"
+                description="Automatically block any newly added remote MCP servers until you explicitly allow them."
+                divided
+              >
+                <ctx.ui.Switch
+                  label="Block remote MCP servers by default"
+                  hideLabel
+                  checked={tabStat().blockRemoteByDefault === true}
+                  disabled={busy()}
+                  onChange={(checked) =>
+                    void runAction(
+                      checked ? "enable default remote blocking" : "disable default remote blocking",
+                      () => rpc().setBlockRemoteByDefault({ block: checked, scope: "global" }, targetRpcOptions()),
+                    )
+                  }
+                />
+              </SettingRow>
+            </Show>
+
+            <Show
+              when={tabRemoteServers().length > 0}
+              fallback={
+                <div
+                  style={{
+                    ...ITEM_CARD_STYLE,
+                    "font-size": "12px",
+                    opacity: 0.72,
+                  }}
+                >
+                  {isProjectTab()
+                    ? "No project-level remote MCP servers configured."
+                    : "No remote MCP servers configured."}
+                </div>
+              }
+            >
+              <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+                <For each={tabRemoteServers()}>
+                  {(server) => (
+                    <ServerRowCard
+                      name={server.name}
+                      badge={{
+                        tone: server.blocked ? "danger" : "caution",
+                        label: server.blocked ? "Blocked" : "Allowed",
+                      }}
+                      scopeLabel={serverScopeLabel(tabStat(), server)}
+                      subtitle={`${server.url ?? "Remote server"} · ${server.runtimeStatus}`}
+                      actions={
+                        <>
+                          <SegmentedControl
+                            ui={ctx.ui}
+                            value={server.blocked ? "blocked" : "allowed"}
+                            disabled={busy()}
+                            options={[
+                              {
+                                value: "allowed",
+                                label: "Allowed",
+                                tone: "caution",
+                                tooltip: "Allow OpenCode to connect to this remote server",
+                              },
+                              {
+                                value: "blocked",
+                                label: "Blocked",
+                                tone: "open",
+                                tooltip: "Completely block this remote server",
+                              },
+                            ]}
+                            onChange={(next) =>
+                              void runAction(
+                                next === "blocked" ? `block ${server.name}` : `unblock ${server.name}`,
+                                () =>
+                                  rpc().blockServer(
+                                    { name: server.name, blocked: next === "blocked", scope: scopeParam() },
+                                    targetRpcOptions(),
+                                  ),
+                              )
+                            }
+                          />
+                          <UninstallButton name={server.name} />
+                        </>
+                      }
+                    />
+                  )}
+                </For>
+              </div>
+            </Show>
+          </SettingsCard>
+
+          {/* 5. Display & Controls (identical across all 3 plugins; global tab only) */}
+          <Show when={!isProjectTab()}>
+          <SettingsCard>
+          <CardHeader
+            ui={ctx.ui}
+            icon="appearance"
+            title="Display & Controls"
+            description="Choose where quick shortcuts appear in OpenCode and open the raw configuration file."
+          />
+
+          <SettingRow
+            id="show-bubble"
+            title="Show prompt bubble"
+            description="Show the MCP Sandbox status bubble above the prompt box for quick per-server toggles."
+            ui={ctx.ui}
+            scopeBadge={scopeTag("showBubble")}
+            onReset={() => void resetProjectKey("showBubble")}
+            resetDisabled={busy()}
+            divided
+          >
+            <ctx.ui.Switch
+              label="Show prompt bubble"
+              hideLabel
+              checked={tabStat().servers.length > 0 && tabShowBubble()}
+              disabled={busy() || tabStat().servers.length === 0}
+              onChange={(checked) =>
+                void runAction(checked ? "show prompt bubble" : "hide prompt bubble", () =>
+                  rpc().setShowBubble({ show: checked, scope: scopeParam() }, targetRpcOptions()),
+                )
+              }
+            />
+          </SettingRow>
+
+          <SettingRow
+            id="show-header-button"
+            title="Show header status icon"
+            description="Show the MCP Sandbox status indicator icon in the window header."
+            ui={ctx.ui}
+            scopeBadge={scopeTag("showHeaderButton")}
+            onReset={() => void resetProjectKey("showHeaderButton")}
+            resetDisabled={busy()}
+            divided
+          >
+            <ctx.ui.Switch
+              label="Show header status icon"
+              hideLabel
+              checked={tabStat().servers.length > 0 && tabShowHeaderButton()}
+              disabled={busy() || tabStat().servers.length === 0}
+              onChange={(checked) =>
+                void runAction(
+                  checked ? "show header status icon" : "hide header status icon",
+                  () => rpc().setShowHeaderButton({ show: checked, scope: scopeParam() }, targetRpcOptions()),
+                )
+              }
+            />
+          </SettingRow>
+
+          <SettingRow
+            ui={ctx.ui}
+            title="Let projects add stricter rules"
+            description="Off by default. When on, projects can add stricter rules via .opencode/mcp-sandbox.json."
+            scopeBadge={scopeTag("loadProjectConfig", true)}
+            divided
+          >
+            <ctx.ui.Switch
+              label="Let projects add stricter rules"
+              hideLabel
+              checked={tabLoadProjectConfig()}
+              disabled={busy() || isProjectTab()}
+              onChange={(checked) =>
+                void runAction(
+                  checked ? "enable project-specific rules" : "disable project-specific rules",
+                  () => rpc().setLoadProjectConfig({ enabled: checked }, rpcOptions()),
+                )
+              }
+            />
+          </SettingRow>
+
+          <SettingRow
+            title={isProjectTab() ? "Project configuration file" : "Configuration file"}
+            description={
+              <span style={{ "font-family": monoFont(), "word-break": "break-all" }}>
+                {isProjectTab()
+                  ? tabStat().projectConfigPath || ".opencode/mcp-sandbox.json"
+                  : tabStat().configPath || "~/.config/opencode/mcp-sandbox.json"}
+              </span>
+            }
+            divided
+          >
+            <ctx.ui.Button
+              variant="neutral"
+              size="small"
+              icon="open-file"
+              disabled={isProjectTab() ? !tabStat().projectConfigPath : !tabStat().configPath}
+              onClick={() => {
+                const targetPath = isProjectTab() ? tabStat().projectConfigPath : tabStat().configPath;
+                if (targetPath && ctx.desktop) {
+                  void ctx.desktop.launch(targetPath);
+                } else {
+                  void openConfigFile();
+                }
+              }}
+            >
+              Open mcp-sandbox.json
+            </ctx.ui.Button>
+          </SettingRow>
+        </SettingsCard>
+        </Show>
+
+        {/* 6. Security Suite / Companion Plugins (global tab only) */}
+        <Show when={!isProjectTab() && companions().length > 0}>
+          <SettingsCard
+            border={
+              missingCompanions().length > 0
+                ? `1px solid rgba(${PALETTE.caution.rgb}, 0.45)`
+                : undefined
+            }
+            background={
+              missingCompanions().length > 0
+                ? `rgba(${PALETTE.caution.rgb}, 0.05)`
+                : undefined
+            }
+          >
+            <CardHeader
+              ui={ctx.ui}
+              icon="shield"
+              title="OpenCode Security Suite"
+              badge={
+                missingCompanions().length === 0
+                  ? { label: "Complete (3/3)", tone: "safe", dot: true }
+                  : { label: `${3 - missingCompanions().length}/3 installed`, tone: "caution" }
+              }
+              description={
+                missingCompanions().length > 0
+                  ? "MCP Sandbox protects external MCP servers. Add the companion plugins below to also protect built-in file/terminal tools and stop accidental data leaks."
+                  : "All three companion security plugins are installed and working together."
+              }
+              actions={
+                <>
+                  <ctx.ui.Button
+                    variant="neutral"
+                    size="small"
+                    disabled={busy()}
+                    onClick={() =>
+                      void runAction("check for plugin updates", async () => {
+                        const next = (await rpc().checkUpdates({}, rpcOptions())) as McpSandboxStatusPayload;
+                        const count = getOutdatedPlugins(next).length;
+                        return {
+                          ok: true,
+                          message:
+                            count > 0
+                              ? `${count} plugin update(s) available.`
+                              : "All installed security plugins are up to date.",
+                          status: next,
+                        };
+                      })
+                    }
+                  >
+                    Check Updates
+                  </ctx.ui.Button>
+                  <Show when={status().selfUpdate?.updateAvailable}>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() =>
+                        void runAction("update opencode-mcp-sandbox", () =>
+                          rpc().updatePlugin({ id: "opencode-mcp-sandbox" }, rpcOptions()),
+                        )
+                      }
+                    >
+                      Update MCP Sandbox (v{status().selfUpdate?.latestVersion})
+                    </ctx.ui.Button>
+                  </Show>
+                  <Show when={outdatedPlugins().length > 1}>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() =>
+                        void runAction("update all security plugins", () =>
+                          rpc().updatePlugin({ id: "all" }, rpcOptions()),
+                        )
+                      }
+                    >
+                      Update All
+                    </ctx.ui.Button>
+                  </Show>
+                  <Show when={missingCompanions().length > 1}>
+                    <ctx.ui.Button
+                      variant="contrast"
+                      size="small"
+                      disabled={busy()}
+                      onClick={() =>
+                        void runAction("install companion plugins", () =>
+                          rpc().installCompanion({ id: "all" }, rpcOptions()),
+                        )
+                      }
+                    >
+                      Install Both
+                    </ctx.ui.Button>
+                  </Show>
+                </>
+              }
+            />
+
+            <div style={{ display: "flex", "flex-direction": "column", gap: "8px" }}>
+              <For each={companions()}>
+                {(comp) => {
+                  const badge = (): { label: string; tone: BadgeTone } =>
+                    comp.failedError
+                      ? { label: "Failed", tone: "danger" }
+                      : comp.pendingRestart
+                        ? { label: "Restart OpenCode", tone: "caution" }
+                        : comp.installed
+                          ? { label: "Installed", tone: "safe" }
+                          : { label: "Not installed", tone: "caution" };
+
+                  return (
+                    <div
+                      style={{
+                        ...ITEM_CARD_STYLE,
+                        display: "flex",
+                        "justify-content": "space-between",
+                        "align-items": "center",
+                        gap: "12px",
+                        "flex-wrap": "wrap",
+                      }}
+                    >
+                      <div style={{ flex: "1 1 260px" }}>
+                        <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-wrap": "wrap" }}>
+                          <strong style={{ "font-size": "13px" }}>{comp.title}</strong>
+                          <StatusBadge tone={badge().tone} label={badge().label} dot />
+                          <Show when={comp.installedVersion}>
+                            <span style={{ "font-size": "11px", opacity: 0.6 }}>
+                              v{comp.installedVersion}
+                            </span>
+                          </Show>
+                        </div>
+                        <div style={{ "font-size": "12px", opacity: 0.78, "margin-top": "3px", "line-height": "1.4" }}>
+                          {comp.installed ? comp.summary : comp.recommendation}
+                        </div>
+                        <Show when={comp.failedError}>
+                          <CollapsibleErrorNote ui={ctx.ui} error={comp.failedError!} monoFont={monoFont()} />
+                        </Show>
+                      </div>
+
+                      <div style={{ display: "flex", gap: "6px", "align-items": "center", "flex-wrap": "wrap" }}>
+                        <Show when={comp.updateAvailable && comp.latestVersion}>
+                          <ctx.ui.Button
+                            variant="contrast"
+                            size="small"
+                            disabled={busy()}
+                            onClick={() =>
+                              void runAction(`update ${comp.title}`, () =>
+                                rpc().updatePlugin({ id: comp.id }, rpcOptions()),
+                              )
+                            }
+                          >
+                            Update to v{comp.latestVersion}
+                          </ctx.ui.Button>
+                        </Show>
+                        <ctx.ui.Button
+                          variant="neutral"
+                          size="small"
+                          icon="github"
+                          onClick={() => void ctx.system.openExternal(comp.repoUrl)}
+                        >
+                          GitHub
+                        </ctx.ui.Button>
+                        <ctx.ui.Button
+                          variant="neutral"
+                          size="small"
+                          icon="cube"
+                          onClick={() => void ctx.system.openExternal(comp.npmUrl)}
+                        >
+                          npm
+                        </ctx.ui.Button>
+                        <Show when={!comp.installed}>
+                          <ctx.ui.Button
+                            variant="contrast"
+                            size="small"
+                            disabled={busy()}
+                            onClick={() =>
+                              void runAction(`install ${comp.title}`, () =>
+                                rpc().installCompanion({ id: comp.id }, rpcOptions()),
+                              )
+                            }
+                          >
+                            Install {comp.title}
+                          </ctx.ui.Button>
+                        </Show>
+                      </div>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </SettingsCard>
+        </Show>
+
+        {/* 7. Links (global tab only) */}
+        <Show when={!isProjectTab()}>
           <ctx.ui.SettingsSection title="Links">
             <For each={MCP_SANDBOX_LINKS}>
               {(link) => (
@@ -2428,8 +3097,10 @@ export default Plugin.define({
               )}
             </For>
           </ctx.ui.SettingsSection>
+        </Show>
         </div>
-      ),
+        );
+      },
     });
 
     ctx.add(ComposerPill, {
@@ -2444,18 +3115,29 @@ export default Plugin.define({
         const opts = directory ? { location: { directory } } : {};
         const meta = pillSummary(current);
 
+        const withScope = (
+          baseDetail: string,
+          server: McpSandboxStatusPayload["servers"][number],
+        ): string => {
+          const scope = serverScopeLabel(current, server);
+          return scope ? `${baseDetail} · ${scope}` : baseDetail;
+        };
+
         const serverRows: ComposerPillRow[] = local.map((server) => ({
           id: `toggle:${server.name}`,
           label: server.name,
           icon: server.blocked ? "circle-ban-sign" : server.sandboxEnabled ? "lock" : "circle-ban-sign",
           tone: server.blocked ? "warning" : server.sandboxEnabled ? "success" : "danger",
-          detail: server.blocked
-            ? "Blocked"
-            : !current.srtAvailable
-              ? "Sandbox unavailable"
-              : server.sandboxEnabled
-                ? "Sandboxed"
-                : "Off",
+          detail: withScope(
+            server.blocked
+              ? "Blocked"
+              : !current.srtAvailable
+                ? "Sandbox unavailable"
+                : server.sandboxEnabled
+                  ? "Sandboxed"
+                  : "Off",
+            server,
+          ),
           ...(current.srtAvailable && !server.blocked
             ? {
                 run: () =>
@@ -2474,7 +3156,7 @@ export default Plugin.define({
           label: server.name,
           icon: server.blocked ? "circle-ban-sign" : "mcp",
           tone: server.blocked ? "danger" : "warning",
-          detail: server.blocked ? "Blocked" : "Allowed (remote)",
+          detail: withScope(server.blocked ? "Blocked" : "Allowed (remote)", server),
           run: () =>
             void runAction(
               server.blocked ? `unblock ${server.name}` : `block ${server.name}`,
@@ -2482,39 +3164,72 @@ export default Plugin.define({
             ),
         }));
 
-        const bulkRows: ComposerPillRow[] =
-          current.srtAvailable && local.length > 1
-            ? [
-                ...(sandboxedCount < local.length
-                  ? [
-                      {
-                        id: "enable-all",
-                        label: "Sandbox all local servers",
-                        icon: "lock" as const,
-                        tone: "success" as const,
-                        run: () =>
-                          void runAction("sandbox all local MCP servers", () =>
-                            rpc().enableAllLocal({}, opts),
-                          ),
-                      },
-                    ]
-                  : []),
-                ...(sandboxedCount > 0
-                  ? [
-                      {
-                        id: "disable-all",
-                        label: "Unsandbox all local servers",
-                        icon: "warning" as const,
-                        tone: "warning" as const,
-                        run: () =>
-                          void runAction("unsandbox all local MCP servers", () =>
-                            rpc().disableAllLocal({}, opts),
-                          ),
-                      },
-                    ]
-                  : []),
-              ]
-            : [];
+        const isProjectServer = (s: McpSandboxStatusPayload["servers"][number]) =>
+          serverInTarget(current, s, "project");
+        const isGlobalServer = (s: McpSandboxStatusPayload["servers"][number]) =>
+          serverInTarget(current, s, "global");
+
+        const buildScopeBulkRows = (
+          group: ReadonlyArray<McpSandboxStatusPayload["servers"][number]>,
+          target: "global" | "project",
+          enableId: string,
+          disableId: string,
+          noun: string,
+        ): ComposerPillRow[] => {
+          if (group.length === 0) return [];
+          const canProtectMore = group.some(
+            (s) =>
+              (s.sandboxable && current.srtAvailable && !s.blocked && !s.sandboxEnabled) ||
+              (!s.sandboxable && !s.blocked),
+          );
+          const hasAnyProtected = group.some((s) => s.sandboxEnabled || s.blocked);
+          const scopeDetail = target === "project" ? "Project" : "Global";
+          return [
+            ...(canProtectMore
+              ? [
+                  {
+                    id: enableId,
+                    label: `Sandbox ${noun}`,
+                    icon: target === "project" ? ("folder" as const) : ("lock" as const),
+                    tone: "success" as const,
+                    detail: scopeDetail,
+                    run: () => void protectAllServersAction(current, opts, target),
+                  },
+                ]
+              : []),
+            ...(hasAnyProtected
+              ? [
+                  {
+                    id: disableId,
+                    label: `Unsandbox ${noun}`,
+                    icon: target === "project" ? ("folder" as const) : ("mcp" as const),
+                    tone: "danger" as const,
+                    detail: scopeDetail,
+                    run: () => void unprotectAllServersAction(current, opts, target),
+                  },
+                ]
+              : []),
+          ];
+        };
+
+        const globalGroup = current.servers.filter(isGlobalServer);
+        const projectGroup = current.servers.filter(isProjectServer);
+        const bulkRows: ComposerPillRow[] = [
+          ...buildScopeBulkRows(
+            globalGroup,
+            "global",
+            "enable-all",
+            "disable-all",
+            "MCP servers",
+          ),
+          ...buildScopeBulkRows(
+            projectGroup,
+            "project",
+            "enable-all-project",
+            "disable-all-project",
+            "MCP servers",
+          ),
+        ];
 
         const missing = (current.companions ?? []).filter((c) => !c.installed);
         return {
@@ -2537,12 +3252,52 @@ export default Plugin.define({
             ...serverRows,
             ...remoteRows,
             ...bulkRows,
-            {
-              id: "settings",
-              label: "MCP Sandbox settings...",
-              icon: "settings-gear",
-              run: () => ctx.layout.settings(ctx.id),
-            },
+            ...(currentProjectDir()
+              ? (() => {
+                  const hasUnprotected = (group: ReadonlyArray<McpSandboxStatusPayload["servers"][number]>) =>
+                    group.some(
+                      (s) =>
+                        (s.sandboxable && !s.blocked && !s.sandboxEnabled) ||
+                        (!s.sandboxable && !s.blocked),
+                    );
+                  const globalWarn = current.configError
+                    ? "Config error"
+                    : !current.srtAvailable && globalGroup.some((s) => s.sandboxable && !s.blocked)
+                      ? "srt missing"
+                      : hasUnprotected(globalGroup)
+                        ? "Unprotected"
+                        : undefined;
+                  const projectWarn = !current.srtAvailable && projectGroup.some((s) => s.sandboxable && !s.blocked)
+                    ? "srt missing"
+                    : hasUnprotected(projectGroup)
+                      ? "Unprotected"
+                      : undefined;
+                  return [
+                    {
+                      id: "project-settings",
+                      label: "Project settings...",
+                      icon: "folder" as const,
+                      ...(projectWarn ? { tone: "warning" as const, detail: projectWarn } : {}),
+                      ...(!projectWarn && hasProjectOverrides() ? { detail: "Overridden" } : {}),
+                      run: () => openSettingsScope(currentProjectDir()!),
+                    },
+                    {
+                      id: "settings",
+                      label: "Global settings...",
+                      icon: "settings-gear" as const,
+                      ...(globalWarn ? { tone: "warning" as const, detail: globalWarn } : {}),
+                      run: () => openSettingsScope("global"),
+                    },
+                  ];
+                })()
+              : [
+                  {
+                    id: "settings",
+                    label: "MCP Sandbox settings...",
+                    icon: "settings-gear" as const,
+                    run: () => openSettingsScope("global"),
+                  },
+                ]),
           ],
         };
       },
@@ -2554,63 +3309,24 @@ export default Plugin.define({
       const current = status();
       if (current.showHeaderButton === false || current.servers.length === 0) return undefined;
       const { label, title, anyProtected } = titlebarSummary(current);
+      const scopeNote = hasProjectOverrides() ? " (Global + Project overrides)" : "";
       const canToggleLocal = current.srtAvailable && current.localCount > 0;
       const canToggleRemote = current.remoteCount > 0;
-      const blockedLocal = blockedLocalCount();
-      const blockedRemote = blockedRemoteCount();
-      const canUnblockLocal = anyProtected && blockedLocal > 0;
-
-      const runBulk = async (
-        steps: ReadonlyArray<() => Promise<unknown>>,
-        multiSuccessMessage: string,
-      ) => {
-        let lastRes: unknown;
-        let ranCount = 0;
-        for (const step of steps) {
-          lastRes = await step();
-          ranCount++;
-          if (!parseActionResult(lastRes).ok) return lastRes;
-        }
-        if (ranCount > 1) {
-          const parsed = parseActionResult(lastRes);
-          if (parsed.ok) return { ...parsed, message: multiSuccessMessage };
-        }
-        return lastRes;
-      };
+      const canUnblockLocal = anyProtected && blockedLocalCount() > 0;
 
       return {
         id: "mcp-sandbox",
         label,
-        title,
+        title: `${title}${scopeNote}`,
         icon: "mcp" as const,
         busy: busy(),
         pressed: anyProtected,
         run:
           canToggleLocal || canToggleRemote || canUnblockLocal
-            ? () => {
-                const opts = rpcOptions();
-                if (anyProtected) {
-                  const steps: Array<() => Promise<unknown>> = [];
-                  if (canToggleLocal && current.sandboxedCount > 0) {
-                    steps.push(() => rpc().disableAllLocal({}, opts));
-                  }
-                  if (blockedLocal > 0) {
-                    steps.push(() => rpc().unblockAll({}, opts));
-                  } else if (blockedRemote > 0) {
-                    steps.push(() => rpc().unblockAllRemote({}, opts));
-                  }
-                  void runAction("disable all MCP protection", () =>
-                    runBulk(steps, "Disabled protection for all MCP servers"),
-                  );
-                  return;
-                }
-                const steps: Array<() => Promise<unknown>> = [];
-                if (canToggleLocal) steps.push(() => rpc().enableAllLocal({}, opts));
-                if (canToggleRemote) steps.push(() => rpc().blockAllRemote({}, opts));
-                void runAction("protect all MCP servers", () =>
-                  runBulk(steps, "Protected all MCP servers (sandboxed local, blocked remote)"),
-                );
-              }
+            ? () =>
+                void (anyProtected
+                  ? unprotectAllServersAction(current, rpcOptions(), "all")
+                  : protectAllServersAction(current, rpcOptions(), "all"))
             : () => ctx.layout.settings(ctx.id),
       };
     });

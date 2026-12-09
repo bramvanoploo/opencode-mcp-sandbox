@@ -68,7 +68,7 @@ Then add `/path/to/opencode-mcp-sandbox` to `"plugins"` in `~/.config/opencode/o
 ## Documentation
 
 - [Configuration & Presets](./documentation/configuration.md) — `mcp-sandbox.json`, JSONC support, built-in presets (`strict`, `workspace`, `networked-npm`), `srtCommand`, and in-memory `ctx.mcp.transform` wrapping.
-- [Desktop UI & TUI Commands](./documentation/desktop-and-tui.md) — **Settings → MCP Sandbox**, the **prompt bubble** for per-server toggling, the **header toggle button** for bulk toggling, and TUI Command Palette actions.
+- [Desktop UI & TUI Commands](./documentation/desktop-and-tui.md) — **Settings → MCP Sandbox** (Global and per-project tabs), the **prompt bubble** for per-server toggling and bulk actions, the **header status icon** for a quick protection count, and TUI Command Palette actions.
 - [Bounded Per-MCP Sandbox Logging](./documentation/logging.md) — `mcp-log-wrapper.js` `stdio` pass-through, 256 KB/512 KB bounded rotation, backpressure, sanitization, and symlink guards.
 - [Security Model & Hardening](./documentation/security.md) — fail-closed enforcement, mandatory protected `denyWrite` paths, domain/path validation, and private atomic writes.
 

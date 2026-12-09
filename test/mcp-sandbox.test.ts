@@ -24,14 +24,19 @@ import {
   isSafeObjectKey,
   loadMcpSandboxConfig,
   loadMcpSandboxConfigDetailed,
+  loadMergedMcpSandboxConfig,
   normalizeProfile,
   profilesEqual,
+  resetMcpSandboxProjectOverrides,
   sanitizeDomainPattern,
   saveMcpSandboxConfig,
+  saveMcpSandboxProjectOverrides,
+  serverMatchesTarget,
   stripJsonComments,
   toSrtSettingsJson,
   type PresetId,
 } from "../src/config.js";
+import { getMcpServerOpenCodeScopes } from "../src/opencode-config.js";
 import {
   classifySandboxLogLine,
   clearServerLogs,
@@ -417,6 +422,18 @@ describe("bounded sandbox logs", () => {
     if (process.platform !== "win32") {
       assert.equal(statSync(profilePath).mode & 0o777, 0o600);
     }
+  });
+
+  it("protects the per-project config path when a project directory is set", () => {
+    const dir = makeTempDir("mcp-sandbox-protect-project-");
+    const projectDir = makeTempDir("mcp-sandbox-protect-project-cwd-");
+    const paths = getConfigPaths({ OPENCODE_CONFIG_DIR: dir }, projectDir);
+    assert.ok(paths.projectConfigPath);
+    assert.ok(getMandatoryProtectedWritePaths(paths).includes(paths.projectConfigPath!));
+
+    const noProject = getConfigPaths({ OPENCODE_CONFIG_DIR: dir });
+    assert.equal(noProject.projectConfigPath, undefined);
+    assert.ok(getMandatoryProtectedWritePaths(noProject).every((p) => typeof p === "string"));
   });
 
   it("ignores directories and non-executable files in PATH", () => {
@@ -1283,5 +1300,450 @@ describe("createMcpSandboxPlugin", () => {
     assert.equal(harness.getEmittedEvents().length, 1);
 
     if (typeof cleanup === "function") await cleanup();
+  });
+
+  it("persists loadProjectConfig as an explicit opt-in and defaults to off", async () => {
+    const configDir = makeTempDir("mcp-sandbox-load-project-config-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    });
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+    try {
+      const initial = (await handlers.status!({}, {})) as McpSandboxStatusPayload;
+      assert.equal(initial.loadProjectConfig, false);
+      assert.equal(initial.globalConfig?.loadProjectConfig, false);
+
+      const on = (await handlers.setLoadProjectConfig!({ enabled: true }, {})) as {
+        ok: boolean;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(on.ok, true);
+      assert.equal(on.status.loadProjectConfig, true);
+      const rawOn = JSON.parse(readFileSync(join(configDir, "mcp-sandbox.json"), "utf8"));
+      assert.equal(rawOn.loadProjectConfig, true);
+
+      const off = (await handlers.setLoadProjectConfig!({ enabled: false }, {})) as {
+        ok: boolean;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(off.status.loadProjectConfig, false);
+      const rawOff = JSON.parse(readFileSync(join(configDir, "mcp-sandbox.json"), "utf8"));
+      assert.notEqual(rawOff.loadProjectConfig, true);
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  });
+
+  it("rejects project-scope changes the merge would ignore and writes no divergent override", async () => {
+    const configDir = makeTempDir("mcp-sandbox-project-reject-");
+    const projectDir = makeTempDir("mcp-sandbox-project-reject-proj-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    });
+    harness.mockCtx.location = { directory: projectDir };
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+    try {
+      const enabled = (await handlers.toggleServer!({ name: "filesystem", enabled: true }, {})) as {
+        ok: boolean;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(enabled.ok, true);
+      assert.equal((await handlers.setLoadProjectConfig!({ enabled: true }, {})).ok, true);
+
+      const projectPath = enabled.status.projectConfigPath!;
+      assert.ok(projectPath);
+
+      // Disabling a globally sandboxed server from project scope cannot stick.
+      const reject = (await handlers.toggleServer!(
+        { name: "filesystem", enabled: false, scope: "project" },
+        {},
+      )) as { ok: boolean; message: string };
+      assert.equal(reject.ok, false);
+      assert.match(reject.message, /Global settings keep "filesystem" sandboxed/);
+      assert.equal(existsSync(projectPath), false);
+
+      // Unblocking a globally blocked server is rejected the same way.
+      const blockRes = (await handlers.blockServer!({ name: "filesystem", blocked: true }, {})) as {
+        ok: boolean;
+      };
+      assert.equal(blockRes.ok, true);
+      const rejectUnblock = (await handlers.blockServer!(
+        { name: "filesystem", blocked: false, scope: "project" },
+        {},
+      )) as { ok: boolean; message: string };
+      assert.equal(rejectUnblock.ok, false);
+      assert.match(rejectUnblock.message, /Global settings keep "filesystem" blocked/);
+      assert.equal(existsSync(projectPath), false);
+
+      // Global scope still applies the change.
+      const globalOff = (await handlers.toggleServer!({ name: "filesystem", enabled: false }, {})) as {
+        ok: boolean;
+      };
+      assert.equal(globalOff.ok, true);
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  });
+
+  it("disableAllLocal in project scope reports servers global settings keep sandboxed", async () => {
+    const configDir = makeTempDir("mcp-sandbox-disable-project-");
+    const projectDir = makeTempDir("mcp-sandbox-disable-project-proj-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+      git: { type: "local", command: ["uvx", "git"] },
+    });
+    harness.mockCtx.location = { directory: projectDir };
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+    try {
+      const enable = (await handlers.enableAllLocal!({}, {})) as {
+        ok: boolean;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(enable.ok, true);
+      assert.equal(enable.status.sandboxedCount, 2);
+      assert.equal((await handlers.setLoadProjectConfig!({ enabled: true }, {})).ok, true);
+
+      const res = (await handlers.disableAllLocal!({ scope: "project", target: "all" }, {})) as {
+        ok: boolean;
+        message: string;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(res.ok, true);
+      assert.match(res.message, /0 local MCP server\(s\)/);
+      assert.match(res.message, /2 still sandboxed by global settings/);
+      assert.equal(res.status.sandboxedCount, 2);
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  });
+
+  it("unblockAll counts only servers it actually unblocked", async () => {
+    const configDir = makeTempDir("mcp-sandbox-unblock-count-");
+    const harness = setupMockContext({
+      filesystem: { type: "local", command: ["npx", "fs"] },
+      git: { type: "local", command: ["uvx", "git"] },
+    });
+
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+    try {
+      await handlers.blockServer!({ name: "filesystem", blocked: true }, {});
+      const res = (await handlers.unblockAll!({ target: "global" }, {})) as {
+        ok: boolean;
+        message: string;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(res.ok, true);
+      assert.match(res.message, /Unblocked 1 global MCP server\(s\)/);
+      const fsStatus = res.status.servers.find((s) => s.name === "filesystem");
+      assert.equal(fsStatus?.blocked, false);
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  });
+
+  it("writes srt profiles to per-project directories so same server names do not collide", async () => {
+    const configDir = makeTempDir("mcp-sandbox-profiles-cfg-");
+    const dirA = makeTempDir("mcp-sandbox-profiles-a-");
+    const dirB = makeTempDir("mcp-sandbox-profiles-b-");
+    const servers: Record<string, any> = {
+      filesystem: { type: "local", command: ["npx", "fs"] },
+    };
+
+    const harnessA = setupMockContext(servers);
+    harnessA.mockCtx.location = { directory: dirA };
+    const pluginA = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+    const cleanupA = await pluginA.setup(harnessA.mockCtx);
+
+    const harnessB = setupMockContext(servers);
+    harnessB.mockCtx.location = { directory: dirB };
+    const pluginB = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+    const cleanupB = await pluginB.setup(harnessB.mockCtx);
+
+    try {
+      const resA = (await harnessA.getHandlers().toggleServer!({ name: "filesystem", enabled: true }, {})) as {
+        ok: boolean;
+        status: McpSandboxStatusPayload;
+      };
+      const resB = (await harnessB.getHandlers().toggleServer!({ name: "filesystem", enabled: true }, {})) as {
+        ok: boolean;
+        status: McpSandboxStatusPayload;
+      };
+      assert.equal(resA.ok, true);
+      assert.equal(resB.ok, true);
+
+      const pathA = resA.status.servers.find((s) => s.name === "filesystem")?.profilePath;
+      const pathB = resB.status.servers.find((s) => s.name === "filesystem")?.profilePath;
+      assert.ok(pathA && pathB);
+      assert.notEqual(pathA, pathB);
+      assert.equal(existsSync(pathA), true);
+      assert.equal(existsSync(pathB), true);
+      assert.ok(pathA.startsWith(join(configDir, "mcp-sandbox", "profiles")));
+      assert.ok(pathB.startsWith(join(configDir, "mcp-sandbox", "profiles")));
+    } finally {
+      if (typeof cleanupA === "function") await cleanupA();
+      if (typeof cleanupB === "function") await cleanupB();
+    }
+  });
+
+  it("status payload reports project scope fields and per-server definedIn", async () => {
+    const configDir = makeTempDir("mcp-sandbox-payload-");
+    const projectDir = makeTempDir("mcp-sandbox-payload-proj-");
+    writeFileSync(
+      join(configDir, "opencode.json"),
+      JSON.stringify({ mcp: { fs: { type: "local", command: ["npx", "fs"] } } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(projectDir, "opencode.json"),
+      JSON.stringify({ mcp: { projOnly: { type: "local", command: ["npx", "p"] } } }),
+      "utf8",
+    );
+    const harness = setupMockContext({
+      fs: { type: "local", command: ["npx", "fs"] },
+      projOnly: { type: "local", command: ["npx", "p"] },
+      solo: { type: "local", command: ["npx", "solo"] },
+    });
+    harness.mockCtx.location = { directory: projectDir };
+    const plugin = createMcpSandboxPlugin({
+      env: { OPENCODE_CONFIG_DIR: configDir, PATH: "" },
+      resolveRunner: () => ({ available: true, source: "custom", command: ["srt"] }),
+      fetchLatestVersion: async () => undefined,
+    });
+    const cleanup = await plugin.setup(harness.mockCtx);
+    const handlers = harness.getHandlers();
+    try {
+      const status = (await handlers.status!({}, {})) as McpSandboxStatusPayload;
+      assert.equal(status.projectConfigPath, join(projectDir, ".opencode", "mcp-sandbox.json"));
+      assert.equal(status.projectConfigExists, false);
+      assert.deepEqual(status.projectOverrideKeys, []);
+      assert.equal(status.loadProjectConfig, false);
+      assert.equal(status.globalConfig?.loadProjectConfig, false);
+      const byName = new Map(status.servers.map((s) => [s.name, s]));
+      assert.equal(byName.get("fs")?.definedIn, "global");
+      assert.equal(byName.get("projOnly")?.definedIn, "project");
+      assert.equal(byName.get("solo")?.definedIn, undefined);
+    } finally {
+      if (typeof cleanup === "function") await cleanup();
+    }
+  });
+});
+
+describe("project config merge and scope targeting", () => {
+  it("ignores the project config unless loadProjectConfig is explicitly enabled", () => {
+    const dir = makeTempDir("mcp-sandbox-merge-unit-");
+    const globalPath = join(dir, "mcp-sandbox.json");
+    const projectPath = join(dir, "project.json");
+    writeFileSync(globalPath, "{}\n", "utf8");
+    writeFileSync(projectPath, JSON.stringify({ servers: { filesystem: { enabled: true } } }), "utf8");
+
+    const off = loadMergedMcpSandboxConfig(globalPath, projectPath);
+    assert.equal(off.config.servers.filesystem, undefined);
+    assert.deepEqual(off.projectOverrideKeys, []);
+
+    writeFileSync(globalPath, JSON.stringify({ loadProjectConfig: false }), "utf8");
+    const explicitOff = loadMergedMcpSandboxConfig(globalPath, projectPath);
+    assert.equal(explicitOff.config.servers.filesystem, undefined);
+
+    writeFileSync(globalPath, JSON.stringify({ loadProjectConfig: true }), "utf8");
+    const on = loadMergedMcpSandboxConfig(globalPath, projectPath);
+    assert.equal(on.config.servers.filesystem?.enabled, true);
+    assert.deepEqual(on.projectOverrideKeys, ["servers.filesystem"]);
+  });
+
+  it("merges project overrides so global sandboxing and blocking always win", () => {
+    const dir = makeTempDir("mcp-sandbox-merge-tighten-");
+    const globalPath = join(dir, "global.json");
+    const projectPath = join(dir, "project.json");
+    writeFileSync(
+      globalPath,
+      JSON.stringify({
+        loadProjectConfig: true,
+        blockRemoteByDefault: true,
+        servers: {
+          sandboxed: { enabled: true },
+          blockedOne: { enabled: true, blocked: true },
+        },
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      projectPath,
+      JSON.stringify({
+        blockRemoteByDefault: false,
+        servers: {
+          sandboxed: { enabled: false },
+          blockedOne: { blocked: false },
+          newOne: { enabled:true },
+        },
+      }),
+      "utf8",
+    );
+
+    const merged = loadMergedMcpSandboxConfig(globalPath, projectPath);
+    assert.equal(merged.config.servers.sandboxed?.enabled, true);
+    assert.equal(merged.config.servers.blockedOne?.blocked, true);
+    assert.equal(merged.config.servers.newOne?.enabled, true);
+    assert.equal(merged.config.blockRemoteByDefault, true);
+    assert.ok(merged.projectOverrideKeys.includes("blockRemoteByDefault"));
+  });
+
+  it("serverMatchesTarget applies the shared scope filter", () => {
+    assert.equal(serverMatchesTarget(undefined, false, "all"), true);
+    assert.equal(serverMatchesTarget("global", false, "global"), true);
+    assert.equal(serverMatchesTarget("global", false, "project"), false);
+    assert.equal(serverMatchesTarget("project", false, "project"), true);
+    assert.equal(serverMatchesTarget("both", false, "project"), true);
+    assert.equal(serverMatchesTarget("both", false, "global"), true);
+    assert.equal(serverMatchesTarget(undefined, true, "project"), true);
+    assert.equal(serverMatchesTarget(undefined, false, "project"), false);
+    assert.equal(serverMatchesTarget(undefined, false, "global"), true);
+    assert.equal(serverMatchesTarget(undefined, true, "global"), false);
+    assert.equal(serverMatchesTarget("project", false, "global"), false);
+  });
+
+  it("does not record an override key for a project entry identical to global", () => {
+    const dir = makeTempDir("mcp-sandbox-merge-identical-");
+    const globalPath = join(dir, "global.json");
+    const projectPath = join(dir, "project.json");
+    writeFileSync(
+      globalPath,
+      JSON.stringify({
+        loadProjectConfig: true,
+        servers: { identical: { enabled: false }, changed: { enabled: false } },
+      }),
+      "utf8",
+    );
+    writeFileSync(
+      projectPath,
+      JSON.stringify({ servers: { identical: { enabled: false }, changed: { enabled: true } } }),
+      "utf8",
+    );
+
+    const merged = loadMergedMcpSandboxConfig(globalPath, projectPath);
+    assert.equal(merged.config.servers.identical?.enabled, false);
+    assert.equal(merged.config.servers.changed?.enabled, true);
+    assert.ok(merged.projectOverrideKeys.includes("servers.changed"));
+    assert.ok(!merged.projectOverrideKeys.includes("servers.identical"));
+  });
+
+  it("persists an explicit project blocked:false that the global entry lacks", () => {
+    const dir = makeTempDir("mcp-sandbox-save-unblock-");
+    const globalPath = join(dir, "global.json");
+    const projectPath = join(dir, "project.json");
+    writeFileSync(
+      globalPath,
+      JSON.stringify({
+        loadProjectConfig: true,
+        blockAllByDefault: true,
+        servers: { fs: { enabled: true } },
+      }),
+      "utf8",
+    );
+
+    const globalConfig = loadMcpSandboxConfig(globalPath);
+    const nextConfig = structuredClone(globalConfig);
+    nextConfig.servers.fs = { ...nextConfig.servers.fs, blocked: false };
+    saveMcpSandboxProjectOverrides(projectPath, nextConfig, globalConfig);
+
+    const saved = JSON.parse(readFileSync(projectPath, "utf8"));
+    assert.equal(saved.servers.fs.blocked, false);
+
+    const merged = loadMergedMcpSandboxConfig(globalPath, projectPath);
+    assert.equal(merged.config.servers.fs?.blocked, false);
+  });
+
+  it("resets all project overrides to an empty file", () => {
+    const dir = makeTempDir("mcp-sandbox-reset-all-");
+    const projectPath = join(dir, "project.json");
+    writeFileSync(
+      projectPath,
+      JSON.stringify({ blockAllByDefault: true, servers: { fs: { blocked: false } } }),
+      "utf8",
+    );
+    resetMcpSandboxProjectOverrides(projectPath);
+    assert.equal(readFileSync(projectPath, "utf8"), "{}\n");
+  });
+
+  it("resets individual project override keys", () => {
+    const dir = makeTempDir("mcp-sandbox-reset-keys-");
+    const projectPath = join(dir, "project.json");
+    writeFileSync(
+      projectPath,
+      JSON.stringify({
+        blockAllByDefault: true,
+        showBubble: false,
+        servers: { fs: { blocked: false }, git: { enabled: true } },
+      }),
+      "utf8",
+    );
+    resetMcpSandboxProjectOverrides(projectPath, ["servers.fs"]);
+    const after = JSON.parse(readFileSync(projectPath, "utf8"));
+    assert.equal(after.servers.fs, undefined);
+    assert.ok(after.servers.git);
+    assert.equal(after.blockAllByDefault, true);
+    assert.equal(after.showBubble, false);
+
+    resetMcpSandboxProjectOverrides(projectPath, ["showBubble"]);
+    const after2 = JSON.parse(readFileSync(projectPath, "utf8"));
+    assert.equal(after2.showBubble, undefined);
+    assert.ok(after2.servers.git);
+  });
+
+  it("classifies MCP servers as global, project, or both", () => {
+    const globalDir = makeTempDir("mcp-sandbox-scopes-global-");
+    const projectDir = makeTempDir("mcp-sandbox-scopes-project-");
+    writeFileSync(
+      join(globalDir, "opencode.json"),
+      JSON.stringify({ mcp: { globalOnly: { type: "local" }, shared: { type: "local" } } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(projectDir, "opencode.json"),
+      JSON.stringify({ mcp: { projectOnly: { type: "local" }, shared: { type: "local" } } }),
+      "utf8",
+    );
+
+    const scopes = getMcpServerOpenCodeScopes(globalDir, projectDir, {});
+    assert.equal(scopes.get("globalOnly"), "global");
+    assert.equal(scopes.get("projectOnly"), "project");
+    assert.equal(scopes.get("shared"), "both");
   });
 });
