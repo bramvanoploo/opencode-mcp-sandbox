@@ -35,6 +35,7 @@ export interface McpSandboxConfigFile {
   srtCommand?: string[];
   showBubble?: boolean;
   showHeaderButton?: boolean;
+  loadProjectConfig?: boolean;
   blockRemoteByDefault?: boolean;
   blockAllByDefault?: boolean;
   template: SrtProfileConfig;
@@ -58,6 +59,7 @@ export interface PresetDefinition {
 export interface ConfigPaths {
   configDir: string;
   configPath: string;
+  projectConfigPath?: string;
   profilesDir: string;
   logsDir: string;
 }
@@ -195,7 +197,7 @@ export function getPresetById(id: PresetId): SrtProfileConfig | undefined {
   return found ? cloneProfile(found.profile) : undefined;
 }
 
-export function getConfigPaths(env: NodeJS.ProcessEnv = process.env): ConfigPaths {
+export function getConfigPaths(env: NodeJS.ProcessEnv = process.env, cwd?: string): ConfigPaths {
   const opencodeConfigDir = env.OPENCODE_CONFIG_DIR?.trim();
   const xdgConfigHome = env.XDG_CONFIG_HOME?.trim();
   const configDir = opencodeConfigDir
@@ -207,6 +209,7 @@ export function getConfigPaths(env: NodeJS.ProcessEnv = process.env): ConfigPath
   return {
     configDir,
     configPath: join(configDir, "mcp-sandbox.json"),
+    ...(cwd ? { projectConfigPath: join(resolve(cwd), ".opencode", "mcp-sandbox.json") } : {}),
     profilesDir: join(configDir, "mcp-sandbox", "profiles"),
     logsDir: join(configDir, "mcp-sandbox", "logs"),
   };
@@ -224,6 +227,7 @@ export function getMandatoryProtectedWritePaths(
   return [
     ...new Set([
       paths.configPath,
+      ...(paths.projectConfigPath ? [paths.projectConfigPath] : []),
       paths.profilesDir,
       paths.logsDir,
       join(paths.configDir, "opencode.json"),
@@ -473,6 +477,8 @@ export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandb
 
     const showBubble = parsed.showBubble !== false;
     const showHeaderButton = parsed.showHeaderButton !== false;
+    // Opt-in: per-project configs are ignored unless explicitly enabled.
+    const loadProjectConfig = parsed.loadProjectConfig === true;
     const blockRemoteByDefault = parsed.blockRemoteByDefault === true;
     const blockAllByDefault = parsed.blockAllByDefault === true;
 
@@ -481,6 +487,7 @@ export function loadMcpSandboxConfigDetailed(configPath: string): LoadedMcpSandb
         ...(srtCommand && srtCommand.length > 0 ? { srtCommand } : {}),
         ...(showBubble ? {} : { showBubble: false }),
         ...(showHeaderButton ? {} : { showHeaderButton: false }),
+        ...(loadProjectConfig ? { loadProjectConfig: true } : {}),
         ...(blockRemoteByDefault ? { blockRemoteByDefault: true } : {}),
         ...(blockAllByDefault ? { blockAllByDefault: true } : {}),
         template,
@@ -548,12 +555,195 @@ export function saveMcpSandboxConfig(configPath: string, config: McpSandboxConfi
     ...(config.srtCommand && config.srtCommand.length > 0 ? { srtCommand: config.srtCommand } : {}),
     ...(config.showBubble === false ? { showBubble: false } : {}),
     ...(config.showHeaderButton === false ? { showHeaderButton: false } : {}),
+    ...(config.loadProjectConfig === true ? { loadProjectConfig: true } : {}),
     ...(config.blockRemoteByDefault ? { blockRemoteByDefault: true } : {}),
     ...(config.blockAllByDefault ? { blockAllByDefault: true } : {}),
     template: config.template,
     servers: cleanServers,
   };
   writePrivateFileAtomic(configPath, `${JSON.stringify(serializable, null, 2)}\n`);
+}
+
+function readRawJsoncObject(filePath: string): Record<string, unknown> | undefined {
+  if (!existsSync(filePath)) return undefined;
+  const raw = readFileSync(filePath, "utf8");
+  const parsed = parseJsonc(raw);
+  return isRecord(parsed) ? parsed : undefined;
+}
+
+export function loadMergedMcpSandboxConfig(
+  globalPath: string,
+  projectPath?: string,
+): LoadedMcpSandboxConfig & { globalConfig: McpSandboxConfigFile; projectOverrideKeys: string[] } {
+  const globalLoaded = loadMcpSandboxConfigDetailed(globalPath);
+  const globalConfig = globalLoaded.config;
+  if (globalLoaded.parseError || globalConfig.loadProjectConfig !== true || !projectPath || !existsSync(projectPath)) {
+    return { ...globalLoaded, globalConfig, projectOverrideKeys: [] };
+  }
+
+  let projectRaw: Record<string, unknown> | undefined;
+  try {
+    projectRaw = readRawJsoncObject(projectPath);
+  } catch (error) {
+    return {
+      config: globalConfig,
+      globalConfig,
+      projectOverrideKeys: [],
+      parseError: `Failed to parse ${projectPath}: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  if (!projectRaw) {
+    return { config: globalConfig, globalConfig, projectOverrideKeys: [] };
+  }
+
+  const mergedServers: Record<string, McpServerSandboxEntry> = Object.create(null);
+  for (const [k, v] of Object.entries(globalConfig.servers)) {
+    mergedServers[k] = { ...v, config: cloneProfile(v.config) };
+  }
+  const projectOverrideKeys: string[] = [];
+
+  if (typeof projectRaw.showBubble === "boolean") projectOverrideKeys.push("showBubble");
+  if (typeof projectRaw.showHeaderButton === "boolean") projectOverrideKeys.push("showHeaderButton");
+  if (typeof projectRaw.blockRemoteByDefault === "boolean") projectOverrideKeys.push("blockRemoteByDefault");
+  if (typeof projectRaw.blockAllByDefault === "boolean") projectOverrideKeys.push("blockAllByDefault");
+  if (isRecord(projectRaw.template)) projectOverrideKeys.push("template");
+
+  if (isRecord(projectRaw.servers)) {
+    for (const [name, rawEntry] of Object.entries(projectRaw.servers)) {
+      if (!isSafeObjectKey(name) || !isRecord(rawEntry)) continue;
+      const globalEntry = mergedServers[name];
+      const baseConfig = globalEntry ? globalEntry.config : globalConfig.template;
+      const projEnabled = typeof rawEntry.enabled === "boolean" ? rawEntry.enabled : (globalEntry?.enabled ?? false);
+      const projBlocked = typeof rawEntry.blocked === "boolean" ? rawEntry.blocked : globalEntry?.blocked;
+      const mergedEntry: McpServerSandboxEntry = {
+        enabled: globalEntry?.enabled === true ? true : projEnabled,
+        ...(globalEntry?.blocked === true || projBlocked === true
+          ? { blocked: true }
+          : projBlocked === false
+            ? { blocked: false }
+            : {}),
+        config: isRecord(rawEntry.config) ? normalizeProfile(rawEntry.config, baseConfig) : cloneProfile(baseConfig),
+      };
+      mergedServers[name] = mergedEntry;
+      // Only record an override key when the merged entry actually differs from the global entry,
+      // so a project entry identical to global does not earn a misleading "Project" badge.
+      const differs =
+        !globalEntry ||
+        mergedEntry.enabled !== globalEntry.enabled ||
+        mergedEntry.blocked !== globalEntry.blocked ||
+        !profilesEqual(mergedEntry.config, globalEntry.config);
+      if (differs) projectOverrideKeys.push(`servers.${name}`);
+    }
+  }
+
+  const merged: McpSandboxConfigFile = {
+    ...globalConfig,
+    ...(typeof projectRaw.showBubble === "boolean" ? { showBubble: projectRaw.showBubble } : {}),
+    ...(typeof projectRaw.showHeaderButton === "boolean" ? { showHeaderButton: projectRaw.showHeaderButton } : {}),
+    ...(globalConfig.blockRemoteByDefault || projectRaw.blockRemoteByDefault === true
+      ? { blockRemoteByDefault: true }
+      : {}),
+    ...(globalConfig.blockAllByDefault || projectRaw.blockAllByDefault === true
+      ? { blockAllByDefault: true }
+      : {}),
+    template: isRecord(projectRaw.template)
+      ? normalizeProfile(projectRaw.template, globalConfig.template)
+      : cloneProfile(globalConfig.template),
+    servers: mergedServers,
+  };
+
+  return {
+    config: merged,
+    globalConfig,
+    projectOverrideKeys,
+  };
+}
+
+/**
+ * Whether a server belongs to the given bulk-operation target. Shared by the
+ * backend (plugin.ts) and the settings UI (gui.tsx) so both filter identically.
+ */
+export function serverMatchesTarget(
+  definedIn: "global" | "project" | "both" | undefined,
+  hasProjectOverride: boolean,
+  target: "all" | "global" | "project",
+): boolean {
+  if (target === "all") return true;
+  if (target === "project") {
+    return definedIn === "project" || definedIn === "both" || hasProjectOverride;
+  }
+  return definedIn === "global" || definedIn === "both" || (!definedIn && !hasProjectOverride);
+}
+
+export function saveMcpSandboxProjectOverrides(
+  projectPath: string,
+  nextConfig: McpSandboxConfigFile,
+  globalConfig: McpSandboxConfigFile,
+): void {
+  const out: Record<string, unknown> = {};
+  if ((nextConfig.showBubble !== false) !== (globalConfig.showBubble !== false)) {
+    out.showBubble = nextConfig.showBubble !== false;
+  }
+  if ((nextConfig.showHeaderButton !== false) !== (globalConfig.showHeaderButton !== false)) {
+    out.showHeaderButton = nextConfig.showHeaderButton !== false;
+  }
+  if (Boolean(nextConfig.blockRemoteByDefault) !== Boolean(globalConfig.blockRemoteByDefault)) {
+    out.blockRemoteByDefault = Boolean(nextConfig.blockRemoteByDefault);
+  }
+  if (Boolean(nextConfig.blockAllByDefault) !== Boolean(globalConfig.blockAllByDefault)) {
+    out.blockAllByDefault = Boolean(nextConfig.blockAllByDefault);
+  }
+  if (!profilesEqual(nextConfig.template, globalConfig.template)) {
+    out.template = nextConfig.template;
+  }
+  const serverOverrides: Record<string, McpServerSandboxEntry> = {};
+  for (const [name, entry] of Object.entries(nextConfig.servers)) {
+    if (!isSafeObjectKey(name)) continue;
+    const gEntry = globalConfig.servers[name];
+    // Strict compare: an explicit project `blocked: false` must be written even when the
+    // global entry has no `blocked` key, otherwise the unblock is silently reverted on reload.
+    const same =
+      gEntry &&
+      gEntry.enabled === entry.enabled &&
+      gEntry.blocked === entry.blocked &&
+      profilesEqual(gEntry.config, entry.config);
+    if (!same) {
+      serverOverrides[name] = entry;
+    }
+  }
+  if (Object.keys(serverOverrides).length > 0) {
+    out.servers = serverOverrides;
+  }
+  writePrivateFileAtomic(projectPath, `${JSON.stringify(out, null, 2)}\n`);
+}
+
+export function resetMcpSandboxProjectOverrides(projectPath: string, keys?: readonly string[]): void {
+  if (!existsSync(projectPath)) return;
+  if (!keys || keys.length === 0) {
+    writePrivateFileAtomic(projectPath, "{}\n");
+    return;
+  }
+  let raw: Record<string, unknown> = {};
+  try {
+    raw = readRawJsoncObject(projectPath) ?? {};
+  } catch {
+    raw = {};
+  }
+  const next: Record<string, unknown> = { ...raw };
+  for (const key of keys) {
+    if (key.startsWith("servers.")) {
+      const serverName = key.slice("servers.".length);
+      if (isRecord(next.servers)) {
+        const copy = { ...next.servers };
+        delete copy[serverName];
+        if (Object.keys(copy).length === 0) delete next.servers;
+        else next.servers = copy;
+      }
+    } else {
+      delete next[key];
+    }
+  }
+  writePrivateFileAtomic(projectPath, `${JSON.stringify(next, null, 2)}\n`);
 }
 
 export interface SrtSettingsJson {

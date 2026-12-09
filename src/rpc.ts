@@ -38,6 +38,7 @@ export interface McpServerStatusItem {
   runtimeStatus: string;
   runtimeError?: string;
   profilePath?: string;
+  definedIn?: "global" | "project" | "both";
   config: SrtProfileConfig;
 }
 
@@ -46,12 +47,24 @@ export interface McpSandboxStatusPayload {
   srtSource: "custom" | "path" | "bundled" | "unavailable";
   srtCommand: string[];
   configPath: string;
-  profilesDir: string;
+  projectConfigPath?: string;
+  projectConfigExists?: boolean;
+  projectProfilesDir: string;
   configError?: string;
   showBubble: boolean;
   showHeaderButton: boolean;
+  loadProjectConfig?: boolean;
   blockRemoteByDefault?: boolean;
   blockAllByDefault?: boolean;
+  projectOverrideKeys?: string[];
+  globalConfig?: {
+    showBubble: boolean;
+    showHeaderButton: boolean;
+    loadProjectConfig: boolean;
+    blockRemoteByDefault: boolean;
+    blockAllByDefault: boolean;
+    template: SrtProfileConfig;
+  };
   template: SrtProfileConfig;
   servers: McpServerStatusItem[];
   localCount: number;
@@ -117,6 +130,7 @@ const SERVER_STATUS_ITEM_SCHEMA = {
     runtimeStatus: { type: "string" },
     runtimeError: { type: "string" },
     profilePath: { type: "string" },
+    definedIn: { type: "string", enum: ["global", "project", "both"] },
     config: SRT_PROFILE_SCHEMA,
   },
   required: [
@@ -187,12 +201,28 @@ const STATUS_PAYLOAD_SCHEMA = {
     srtSource: { type: "string", enum: ["custom", "path", "bundled", "unavailable"] },
     srtCommand: { type: "array", items: { type: "string" } },
     configPath: { type: "string" },
-    profilesDir: { type: "string" },
+    projectConfigPath: { type: "string" },
+    projectConfigExists: { type: "boolean" },
+    projectProfilesDir: { type: "string" },
     configError: { type: "string" },
     showBubble: { type: "boolean" },
     showHeaderButton: { type: "boolean" },
+    loadProjectConfig: { type: "boolean" },
     blockRemoteByDefault: { type: "boolean" },
     blockAllByDefault: { type: "boolean" },
+    projectOverrideKeys: { type: "array", items: { type: "string" } },
+    globalConfig: {
+      type: "object",
+      properties: {
+        showBubble: { type: "boolean" },
+        showHeaderButton: { type: "boolean" },
+        loadProjectConfig: { type: "boolean" },
+        blockRemoteByDefault: { type: "boolean" },
+        blockAllByDefault: { type: "boolean" },
+        template: SRT_PROFILE_SCHEMA,
+      },
+      additionalProperties: false,
+    },
     template: SRT_PROFILE_SCHEMA,
     servers: { type: "array", items: SERVER_STATUS_ITEM_SCHEMA },
     localCount: { type: "number" },
@@ -207,7 +237,7 @@ const STATUS_PAYLOAD_SCHEMA = {
     "srtSource",
     "srtCommand",
     "configPath",
-    "profilesDir",
+    "projectProfilesDir",
     "showBubble",
     "showHeaderButton",
     "template",
@@ -243,6 +273,7 @@ export const McpSandboxRpc = Rpc.define({
         properties: {
           name: { type: "string" },
           enabled: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["name"],
         additionalProperties: false,
@@ -250,11 +281,25 @@ export const McpSandboxRpc = Rpc.define({
       output: ACTION_RESULT_SCHEMA,
     },
     enableAllLocal: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          scope: { type: "string", enum: ["global", "project"] },
+          target: { type: "string", enum: ["all", "global", "project"] },
+        },
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     disableAllLocal: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          scope: { type: "string", enum: ["global", "project"] },
+          target: { type: "string", enum: ["all", "global", "project"] },
+        },
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     applyTemplateToServer: {
@@ -263,6 +308,7 @@ export const McpSandboxRpc = Rpc.define({
         properties: {
           name: { type: "string" },
           enable: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["name"],
         additionalProperties: false,
@@ -274,6 +320,7 @@ export const McpSandboxRpc = Rpc.define({
         type: "object",
         properties: {
           enable: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         additionalProperties: false,
       },
@@ -284,6 +331,7 @@ export const McpSandboxRpc = Rpc.define({
         type: "object",
         properties: {
           template: SRT_PROFILE_SCHEMA,
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["template"],
         additionalProperties: false,
@@ -295,6 +343,7 @@ export const McpSandboxRpc = Rpc.define({
         type: "object",
         properties: {
           show: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["show"],
         additionalProperties: false,
@@ -306,8 +355,28 @@ export const McpSandboxRpc = Rpc.define({
         type: "object",
         properties: {
           show: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["show"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    setLoadProjectConfig: {
+      input: {
+        type: "object",
+        properties: { enabled: { type: "boolean" } },
+        required: ["enabled"],
+        additionalProperties: false,
+      },
+      output: ACTION_RESULT_SCHEMA,
+    },
+    resetProjectOverrides: {
+      input: {
+        type: "object",
+        properties: {
+          resetKeys: { type: "array", items: { type: "string" } },
+        },
         additionalProperties: false,
       },
       output: ACTION_RESULT_SCHEMA,
@@ -318,6 +387,7 @@ export const McpSandboxRpc = Rpc.define({
         properties: {
           name: { type: "string" },
           blocked: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["name"],
         additionalProperties: false,
@@ -325,19 +395,47 @@ export const McpSandboxRpc = Rpc.define({
       output: ACTION_RESULT_SCHEMA,
     },
     blockAllRemote: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          scope: { type: "string", enum: ["global", "project"] },
+          target: { type: "string", enum: ["all", "global", "project"] },
+        },
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     unblockAllRemote: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          scope: { type: "string", enum: ["global", "project"] },
+          target: { type: "string", enum: ["all", "global", "project"] },
+        },
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     blockAll: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          scope: { type: "string", enum: ["global", "project"] },
+          target: { type: "string", enum: ["all", "global", "project"] },
+        },
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     unblockAll: {
-      input: { type: "object", additionalProperties: false },
+      input: {
+        type: "object",
+        properties: {
+          scope: { type: "string", enum: ["global", "project"] },
+          target: { type: "string", enum: ["all", "global", "project"] },
+        },
+        additionalProperties: false,
+      },
       output: ACTION_RESULT_SCHEMA,
     },
     setBlockRemoteByDefault: {
@@ -345,6 +443,7 @@ export const McpSandboxRpc = Rpc.define({
         type: "object",
         properties: {
           block: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["block"],
         additionalProperties: false,
@@ -367,6 +466,7 @@ export const McpSandboxRpc = Rpc.define({
         type: "object",
         properties: {
           presetId: { type: "string", enum: ["strict", "workspace", "networked-npm"] },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["presetId"],
         additionalProperties: false,
@@ -380,6 +480,7 @@ export const McpSandboxRpc = Rpc.define({
           name: { type: "string" },
           config: SRT_PROFILE_SCHEMA,
           enabled: { type: "boolean" },
+          scope: { type: "string", enum: ["global", "project"] },
         },
         required: ["name", "config"],
         additionalProperties: false,

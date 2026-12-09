@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { existsSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { Plugin } from "@opencode/plugin";
 import type { Context as PluginContext } from "@opencode/plugin/promise/plugin";
 import type { RpcRegistration } from "@opencode/plugin/promise/rpc";
@@ -19,14 +21,18 @@ import {
   getPresetById,
   isSafeObjectKey,
   isServerBlocked,
-  loadMcpSandboxConfigDetailed,
+  loadMergedMcpSandboxConfig,
   normalizeProfile,
+  resetMcpSandboxProjectOverrides,
   saveMcpSandboxConfig,
+  saveMcpSandboxProjectOverrides,
+  serverMatchesTarget,
   type McpSandboxConfigFile,
   type PresetId,
   type SrtProfileConfig,
 } from "./config.js";
 import {
+  getMcpServerOpenCodeScopes,
   getOpenCodeConfigCandidates,
   removeMcpServerFromOpenCodeConfigs,
 } from "./opencode-config.js";
@@ -67,7 +73,14 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
     id: "opencode-mcp-sandbox",
     async setup(ctx: PluginContext) {
       const env = deps.env ?? process.env;
-      const paths = getConfigPaths(env);
+      const projectDir = ctx.location?.directory || process.cwd();
+      const paths = getConfigPaths(env, projectDir);
+      // Per-project profile dir: two projects sandboxing the same server name
+      // must not overwrite each other's srt profile.
+      const projectProfilesDir = join(
+        paths.profilesDir,
+        createHash("sha256").update(projectDir).digest("hex").slice(0, 12),
+      );
       const mandatoryDenyWrite = getMandatoryProtectedWritePaths(paths);
       const discovered = new Map<string, DiscoveredMcpServer>();
       let rpcRegistration: RpcRegistration<typeof McpSandboxRpc> | undefined;
@@ -76,25 +89,36 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
 
       const loadConfigState = (): {
         config: McpSandboxConfigFile;
+        globalConfig: McpSandboxConfigFile;
+        projectOverrideKeys: string[];
         parseError?: string;
         failClosedAllLocal: boolean;
       } => {
-        const loaded = loadMcpSandboxConfigDetailed(paths.configPath);
+        const loaded = loadMergedMcpSandboxConfig(paths.configPath, paths.projectConfigPath);
         if (!loaded.parseError) {
           lastGoodConfig = loaded.config;
           lastConfigError = undefined;
-          return { config: loaded.config, failClosedAllLocal: false };
+          return {
+            config: loaded.config,
+            globalConfig: loaded.globalConfig,
+            projectOverrideKeys: loaded.projectOverrideKeys,
+            failClosedAllLocal: false,
+          };
         }
         lastConfigError = loaded.parseError;
         if (lastGoodConfig) {
           return {
             config: lastGoodConfig,
+            globalConfig: loaded.globalConfig,
+            projectOverrideKeys: loaded.projectOverrideKeys,
             parseError: loaded.parseError,
             failClosedAllLocal: false,
           };
         }
         return {
           config: loaded.config,
+          globalConfig: loaded.globalConfig,
+          projectOverrideKeys: loaded.projectOverrideKeys,
           parseError: loaded.parseError,
           failClosedAllLocal: true,
         };
@@ -127,19 +151,67 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         return { input, name: typeof input.name === "string" ? input.name : "" };
       };
 
+      // scope = which config file to write (global mcp-sandbox.json vs per-project overrides).
+      const readScope = (rawInput: unknown): "global" | "project" =>
+        isRecord(rawInput) && rawInput.scope === "project" ? "project" : "global";
+
+      // target = which servers an operation applies to (all, global-defined, or project-overridden).
+      const readTarget = (rawInput: unknown): "all" | "global" | "project" =>
+        isRecord(rawInput) && (rawInput.target === "global" || rawInput.target === "project")
+          ? rawInput.target
+          : "all";
+
+      const makeTargetMatcher = (
+        target: "all" | "global" | "project",
+        projectOverrideKeys: readonly string[],
+      ) => {
+        if (target === "all") return (_name: string) => true;
+        // Computed once per operation, not per server.
+        const serverScopes = getMcpServerOpenCodeScopes(paths.configDir, projectDir, env);
+        return (name: string) =>
+          serverMatchesTarget(
+            serverScopes.get(name),
+            projectOverrideKeys.includes(`servers.${name}`),
+            target,
+          );
+      };
+
+      const saveScopedConfig = (
+        scope: "global" | "project",
+        cfg: McpSandboxConfigFile,
+        globalConfig: McpSandboxConfigFile,
+      ): void => {
+        if (scope === "project" && paths.projectConfigPath) {
+          saveMcpSandboxProjectOverrides(paths.projectConfigPath, cfg, globalConfig);
+        } else {
+          saveMcpSandboxConfig(paths.configPath, cfg);
+        }
+      };
+
       const mutateServers = (
-        fn: (cfg: McpSandboxConfigFile, runner: SrtRunnerInfo) => string | { ok: false; message: string },
+        fn: (
+          cfg: McpSandboxConfigFile,
+          runner: SrtRunnerInfo,
+          meta: {
+            scope: "global" | "project";
+            globalConfig: McpSandboxConfigFile;
+            projectOverrideKeys: readonly string[];
+          },
+        ) => string | { ok: false; message: string },
+        scope: "global" | "project" = "global",
       ) =>
         withConfigLock(async () => {
-          const { config: cfg, parseError } = loadConfigState();
+          const { config: mergedCfg, globalConfig, projectOverrideKeys, parseError } = loadConfigState();
           if (parseError) {
             return reloadAndBuildResult(parseError, false);
           }
-          const result = fn(cfg, getRunner(cfg));
+          const targetCfg =
+            scope === "project" && paths.projectConfigPath ? mergedCfg : globalConfig;
+          const result = fn(targetCfg, getRunner(targetCfg), { scope, globalConfig, projectOverrideKeys });
           if (typeof result !== "string") {
             return reloadAndBuildResult(result.message, false);
           }
-          saveMcpSandboxConfig(paths.configPath, cfg);
+          saveScopedConfig(scope, targetCfg, globalConfig);
           return reloadAndBuildResult(result);
         });
 
@@ -166,8 +238,17 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           config: profile,
         };
         if (enabled) {
-          writeServerProfileFile(paths.profilesDir, name, profile, mandatoryDenyWrite);
+          writeServerProfileFile(projectProfilesDir, name, profile, mandatoryDenyWrite);
         }
+      };
+
+      const setServerBlocked = (cfg: McpSandboxConfigFile, name: string, blocked: boolean): void => {
+        const existing = cfg.servers[name];
+        cfg.servers[name] = {
+          enabled: existing?.enabled ?? false,
+          blocked,
+          config: existing ? cloneProfile(existing.config) : cloneProfile(cfg.template),
+        };
       };
 
       const setServersBlocked = (
@@ -228,7 +309,6 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
 
       const getCompanionStatuses = async (loadedPlugins?: ReadonlyArray<LoadedPluginInfo>) => {
         const plugins = loadedPlugins ?? (await getLoadedPlugins());
-        const projectDir = ctx.location?.directory || process.cwd();
         return detectCompanionPlugins(
           plugins,
           getOpenCodeConfigCandidates(paths.configDir, projectDir, env),
@@ -251,7 +331,8 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
       updateTimer.unref?.();
 
       const buildStatus = async (): Promise<McpSandboxStatusPayload> => {
-        const { config: cfg } = loadConfigState();
+        const { config: cfg, globalConfig, projectOverrideKeys } = loadConfigState();
+        const serverScopes = getMcpServerOpenCodeScopes(paths.configDir, projectDir, env);
         const runner = getRunner(cfg);
 
         const runtimeByName = new Map<string, { status: string; error?: string }>();
@@ -303,8 +384,9 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               : (runtime?.status ?? (info?.disabled ? "disabled" : "unknown")),
             ...(runtime?.error ? { runtimeError: runtime.error } : {}),
             ...(sandboxable
-              ? { profilePath: getServerProfilePath(paths.profilesDir, name) }
+              ? { profilePath: getServerProfilePath(projectProfilesDir, name) }
               : {}),
+            ...(serverScopes.get(name) ? { definedIn: serverScopes.get(name) } : {}),
             config: profile,
           });
         }
@@ -321,12 +403,28 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           srtSource: runner.source,
           srtCommand: [...runner.command],
           configPath: paths.configPath,
-          profilesDir: paths.profilesDir,
+          ...(paths.projectConfigPath
+            ? {
+                projectConfigPath: paths.projectConfigPath,
+                projectConfigExists: existsSync(paths.projectConfigPath),
+              }
+            : {}),
+          projectProfilesDir: projectProfilesDir,
           ...(lastConfigError ? { configError: lastConfigError } : {}),
           showBubble: cfg.showBubble !== false,
           showHeaderButton: cfg.showHeaderButton !== false,
+          loadProjectConfig: globalConfig.loadProjectConfig === true,
           blockRemoteByDefault: cfg.blockRemoteByDefault === true,
           blockAllByDefault: cfg.blockAllByDefault === true,
+          projectOverrideKeys,
+          globalConfig: {
+            showBubble: globalConfig.showBubble !== false,
+            showHeaderButton: globalConfig.showHeaderButton !== false,
+            loadProjectConfig: globalConfig.loadProjectConfig === true,
+            blockRemoteByDefault: globalConfig.blockRemoteByDefault === true,
+            blockAllByDefault: globalConfig.blockAllByDefault === true,
+            template: cloneProfile(globalConfig.template),
+          },
           template: cloneProfile(cfg.template),
           servers,
           localCount: localServers.length,
@@ -357,19 +455,21 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
       ) =>
         withConfigLock(async () => {
           const input = isRecord(rawInput) ? rawInput : {};
-          const { config: cfg, parseError } = loadConfigState();
+          const scope = readScope(rawInput);
+          const { config: mergedCfg, globalConfig, parseError } = loadConfigState();
           if (parseError) {
             const status = await buildStatus();
             return { ok: false, message: parseError, status };
           }
           const show = input.show !== false;
-          cfg[key] = show;
-          saveMcpSandboxConfig(paths.configPath, cfg);
+          const targetCfg = scope === "project" && paths.projectConfigPath ? mergedCfg : globalConfig;
+          targetCfg[key] = show;
+          saveScopedConfig(scope, targetCfg, globalConfig);
           const status = await buildStatus();
           await emitChanged();
           return {
             ok: true,
-            message: `${label} ${show ? "shown" : "hidden"}.`,
+            message: `${label} ${show ? "shown" : "hidden"}${scope === "project" ? " for this project" : ""}.`,
             status,
           };
         });
@@ -434,7 +534,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           }
 
           const profilePath = writeServerProfileFile(
-            paths.profilesDir,
+            projectProfilesDir,
             name,
             entry.config,
             mandatoryDenyWrite,
@@ -532,7 +632,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
 
         toggleServer(rawInput) {
           const { input, name } = readServerInput(rawInput);
-          return mutateServers((cfg, runner) => {
+          return mutateServers((cfg, runner, meta) => {
             const err = requireLocalServer(name);
             if (err) return { ok: false, message: err };
 
@@ -542,22 +642,35 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             if (nextEnabled && !runner.available) {
               return { ok: false, message: SRT_UNAVAILABLE_MSG };
             }
+            if (
+              meta.scope === "project" &&
+              !nextEnabled &&
+              meta.globalConfig.servers[name]?.enabled === true
+            ) {
+              return {
+                ok: false,
+                message: `Global settings keep "${name}" sandboxed — project overrides can only add stricter rules.`,
+              };
+            }
             const profile = existing ? cloneProfile(existing.config) : cloneProfile(cfg.template);
 
             writeServerEntry(cfg, name, nextEnabled, profile);
             return `${nextEnabled ? "Enabled" : "Disabled"} srt sandbox for "${name}".`;
-          });
+          }, readScope(rawInput));
         },
 
-        enableAllLocal() {
-          return mutateServers((cfg, runner) => {
+        enableAllLocal(rawInput) {
+          const target = readTarget(rawInput);
+          return mutateServers((cfg, runner, meta) => {
             if (!runner.available) {
               return { ok: false, message: SRT_UNAVAILABLE_MSG };
             }
 
+            const matchesTarget = makeTargetMatcher(target, meta.projectOverrideKeys);
             let enabledCount = 0;
             let skippedRemote = 0;
             for (const [name, info] of discovered.entries()) {
+              if (!matchesTarget(name)) continue;
               if (info.type === "remote") {
                 skippedRemote++;
                 continue;
@@ -570,21 +683,29 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
 
             const remoteNote = skippedRemote > 0 ? ` (${skippedRemote} remote skipped)` : "";
             return `Enabled srt sandbox for ${enabledCount} local MCP server(s)${remoteNote}.`;
-          });
+          }, readScope(rawInput));
         },
 
-        disableAllLocal() {
-          return mutateServers((cfg) => {
+        disableAllLocal(rawInput) {
+          const target = readTarget(rawInput);
+          return mutateServers((cfg, runner, meta) => {
+            const matchesTarget = makeTargetMatcher(target, meta.projectOverrideKeys);
             let disabledCount = 0;
+            let globalKept = 0;
             for (const [name, entry] of Object.entries(cfg.servers)) {
+              if (!matchesTarget(name)) continue;
               if (discovered.get(name)?.type === "remote") continue;
-              if (entry.enabled) {
-                entry.enabled = false;
-                disabledCount++;
+              if (!entry.enabled) continue;
+              if (meta.scope === "project" && meta.globalConfig.servers[name]?.enabled === true) {
+                globalKept++;
+                continue;
               }
+              entry.enabled = false;
+              disabledCount++;
             }
-            return `Disabled srt sandbox for ${disabledCount} local MCP server(s).`;
-          });
+            const keptNote = globalKept > 0 ? ` (${globalKept} still sandboxed by global settings)` : "";
+            return `Disabled srt sandbox for ${disabledCount} local MCP server(s)${keptNote}.`;
+          }, readScope(rawInput));
         },
 
         applyTemplateToServer(rawInput) {
@@ -602,16 +723,21 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             const profile = cloneProfile(cfg.template);
             writeServerEntry(cfg, name, nextEnabled, profile);
             return `Applied template to "${name}"${nextEnabled ? " and enabled sandbox" : ""}.`;
-          });
+          }, readScope(rawInput));
         },
 
         applyTemplateToAll(rawInput) {
           const { input } = readServerInput(rawInput);
-          return mutateServers((cfg, runner) => {
+          const scope = readScope(rawInput);
+          const target = readTarget(rawInput);
+          const effectiveTarget = target !== "all" ? target : scope === "project" ? "project" : "all";
+          return mutateServers((cfg, runner, meta) => {
+            const matchesTarget = makeTargetMatcher(effectiveTarget, meta.projectOverrideKeys);
             const updates: Array<{ name: string; enabled: boolean; profile: SrtProfileConfig }> = [];
             let skippedRemote = 0;
 
             for (const [name, info] of discovered.entries()) {
+              if (!matchesTarget(name)) continue;
               if (info.type === "remote") {
                 skippedRemote++;
                 continue;
@@ -635,24 +761,26 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
 
             const remoteNote = skippedRemote > 0 ? ` (${skippedRemote} remote skipped)` : "";
             return `Applied template to ${updates.length} local MCP server(s)${remoteNote}.`;
-          });
+          }, readScope(rawInput));
         },
 
         updateTemplate(rawInput) {
           return withConfigLock(async () => {
             const input = isRecord(rawInput) ? rawInput : {};
-            const { config: cfg, parseError } = loadConfigState();
+            const scope = readScope(rawInput);
+            const { config: mergedCfg, globalConfig, parseError } = loadConfigState();
             if (parseError) {
               const status = await buildStatus();
               return { ok: false, message: parseError, status };
             }
-            cfg.template = normalizeProfile(input.template, cfg.template);
-            saveMcpSandboxConfig(paths.configPath, cfg);
+            const targetCfg = scope === "project" && paths.projectConfigPath ? mergedCfg : globalConfig;
+            targetCfg.template = normalizeProfile(input.template, targetCfg.template);
+            saveScopedConfig(scope, targetCfg, globalConfig);
             const status = await buildStatus();
             await emitChanged();
             return {
               ok: true,
-              message: "Saved default MCP sandbox template.",
+              message: `Saved ${scope === "project" ? "project " : "default "}MCP sandbox template.`,
               status,
             };
           });
@@ -666,9 +794,44 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
           return updateUiPreference("showHeaderButton", rawInput, "Header toggle button");
         },
 
+        setLoadProjectConfig(rawInput) {
+          return withConfigLock(async () => {
+            const input = isRecord(rawInput) ? rawInput : {};
+            const { globalConfig, parseError } = loadConfigState();
+            if (parseError) {
+              const status = await buildStatus();
+              return { ok: false, message: parseError, status };
+            }
+            const enabled = input.enabled === true;
+            globalConfig.loadProjectConfig = enabled;
+            saveMcpSandboxConfig(paths.configPath, globalConfig);
+            return reloadAndBuildResult(
+              `Per-project mcp-sandbox.json ${enabled ? "enabled" : "disabled"}.`,
+            );
+          });
+        },
+
+        resetProjectOverrides(rawInput) {
+          return withConfigLock(async () => {
+            if (!paths.projectConfigPath) {
+              return reloadAndBuildResult("No project config path available.", false);
+            }
+            const input = isRecord(rawInput) ? rawInput : {};
+            const resetKeys = Array.isArray(input.resetKeys)
+              ? input.resetKeys.filter((k): k is string => typeof k === "string")
+              : undefined;
+            if (!resetKeys || resetKeys.length === 0) {
+              resetMcpSandboxProjectOverrides(paths.projectConfigPath);
+              return reloadAndBuildResult("Reset all project MCP Sandbox overrides to global defaults.");
+            }
+            resetMcpSandboxProjectOverrides(paths.projectConfigPath, resetKeys);
+            return reloadAndBuildResult("Reset project MCP Sandbox settings to global defaults.");
+          });
+        },
+
         blockServer(rawInput) {
           const { input, name } = readServerInput(rawInput);
-          return mutateServers((cfg) => {
+          return mutateServers((cfg, runner, meta) => {
             if (!name || !isSafeObjectKey(name)) {
               return { ok: false, message: "Missing or invalid MCP server name." };
             }
@@ -676,58 +839,131 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             if (!info) {
               return { ok: false, message: `MCP server "${name}" is not configured.` };
             }
-            const existing = cfg.servers[name];
             const currentlyBlocked = isServerBlocked(cfg, name, info.type);
             const nextBlocked =
               typeof input.blocked === "boolean" ? input.blocked : !currentlyBlocked;
-            cfg.servers[name] = {
-              enabled: existing?.enabled ?? false,
-              blocked: nextBlocked,
-              config: existing ? cloneProfile(existing.config) : cloneProfile(cfg.template),
-            };
+            if (
+              meta.scope === "project" &&
+              !nextBlocked &&
+              meta.globalConfig.servers[name]?.blocked === true
+            ) {
+              return {
+                ok: false,
+                message: `Global settings keep "${name}" blocked — project overrides can only add stricter rules.`,
+              };
+            }
+            setServerBlocked(cfg, name, nextBlocked);
             return `${nextBlocked ? "Blocked" : "Unblocked"} MCP server "${name}".`;
-          });
+          }, readScope(rawInput));
         },
 
-        blockAllRemote() {
-          return mutateServers((cfg) => {
-            const count = setServersBlocked(cfg, { scope: "remote", blocked: true });
-            return `Blocked ${count} remote MCP server(s) and enabled default remote blocking.`;
-          });
+        blockAllRemote(rawInput) {
+          const target = readTarget(rawInput);
+          return mutateServers((cfg, runner, meta) => {
+            if (target === "all") {
+              const count = setServersBlocked(cfg, { scope: "remote", blocked: true });
+              return `Blocked ${count} remote MCP server(s) and enabled default remote blocking.`;
+            }
+            const matchesTarget = makeTargetMatcher(target, meta.projectOverrideKeys);
+            let count = 0;
+            for (const [name, info] of discovered.entries()) {
+              if (info.type !== "remote") continue;
+              if (!matchesTarget(name)) continue;
+              setServerBlocked(cfg, name, true);
+              count++;
+            }
+            return `Blocked ${count} ${target} remote MCP server(s).`;
+          }, readScope(rawInput));
         },
 
-        unblockAllRemote() {
-          return mutateServers((cfg) => {
-            const count = setServersBlocked(cfg, { scope: "remote", blocked: false });
-            return `Unblocked ${count} remote MCP server(s).`;
-          });
+        unblockAllRemote(rawInput) {
+          const target = readTarget(rawInput);
+          return mutateServers((cfg, runner, meta) => {
+            if (target === "all") {
+              const count = setServersBlocked(cfg, { scope: "remote", blocked: false });
+              return `Unblocked ${count} remote MCP server(s).`;
+            }
+            const matchesTarget = makeTargetMatcher(target, meta.projectOverrideKeys);
+            let count = 0;
+            let globalKept = 0;
+            for (const [name, info] of discovered.entries()) {
+              if (info.type !== "remote") continue;
+              if (!matchesTarget(name)) continue;
+              if (meta.scope === "project" && meta.globalConfig.servers[name]?.blocked === true) {
+                globalKept++;
+                continue;
+              }
+              setServerBlocked(cfg, name, false);
+              count++;
+            }
+            const keptNote = globalKept > 0 ? ` (${globalKept} still blocked by global settings)` : "";
+            return `Unblocked ${count} ${target} remote MCP server(s)${keptNote}.`;
+          }, readScope(rawInput));
         },
 
-        blockAll() {
-          return mutateServers((cfg) => {
-            const count = setServersBlocked(cfg, {
-              scope: "all",
-              blocked: true,
-              preserveEnabled: true,
-            });
-            return `Blocked all ${count} MCP server(s).`;
-          });
+        blockAll(rawInput) {
+          const target = readTarget(rawInput);
+          return mutateServers((cfg, runner, meta) => {
+            if (target === "all") {
+              const count = setServersBlocked(cfg, {
+                scope: "all",
+                blocked: true,
+                preserveEnabled: true,
+              });
+              return `Blocked all ${count} MCP server(s).`;
+            }
+            const matchesTarget = makeTargetMatcher(target, meta.projectOverrideKeys);
+            let count = 0;
+            for (const [name] of discovered.entries()) {
+              if (!matchesTarget(name)) continue;
+              setServerBlocked(cfg, name, true);
+              count++;
+            }
+            return `Blocked ${count} ${target} MCP server(s).`;
+          }, readScope(rawInput));
         },
 
-        unblockAll() {
-          return mutateServers((cfg) => {
-            const count = setServersBlocked(cfg, { scope: "all", blocked: false });
-            return `Unblocked all ${count} MCP server(s).`;
-          });
+        unblockAll(rawInput) {
+          const target = readTarget(rawInput);
+          return mutateServers((cfg, runner, meta) => {
+            if (target === "all") {
+              const count = setServersBlocked(cfg, { scope: "all", blocked: false });
+              return `Unblocked all ${count} MCP server(s).`;
+            }
+            const matchesTarget = makeTargetMatcher(target, meta.projectOverrideKeys);
+            let count = 0;
+            let globalKept = 0;
+            for (const [name] of discovered.entries()) {
+              if (!matchesTarget(name)) continue;
+              if (meta.scope === "project" && meta.globalConfig.servers[name]?.blocked === true) {
+                globalKept++;
+                continue;
+              }
+              const existing = cfg.servers[name];
+              if (existing) {
+                existing.blocked = false;
+                count++;
+              }
+            }
+            const keptNote = globalKept > 0 ? ` (${globalKept} still blocked by global settings)` : "";
+            return `Unblocked ${count} ${target} MCP server(s)${keptNote}.`;
+          }, readScope(rawInput));
         },
 
         setBlockRemoteByDefault(rawInput) {
           const input = isRecord(rawInput) ? rawInput : {};
           const block = input.block === true;
-          return mutateServers((cfg) => {
+          return mutateServers((cfg, runner, meta) => {
+            if (!block && meta.scope === "project" && meta.globalConfig.blockRemoteByDefault === true) {
+              return {
+                ok: false,
+                message:
+                  "Global settings keep default remote blocking on — project overrides can only add stricter rules.",
+              };
+            }
             cfg.blockRemoteByDefault = block;
             return `Default remote MCP blocking ${block ? "enabled" : "disabled"}.`;
-          });
+          }, readScope(rawInput));
         },
 
         uninstallServer(rawInput) {
@@ -736,7 +972,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             if (!name || !isSafeObjectKey(name)) {
               return reloadAndBuildResult("Missing or invalid MCP server name.", false);
             }
-            const { config: cfg, parseError } = loadConfigState();
+            const { globalConfig, parseError } = loadConfigState();
             if (parseError) {
               return reloadAndBuildResult(parseError, false);
             }
@@ -760,11 +996,16 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
               );
             }
 
-            delete cfg.servers[name];
+            // Save the GLOBAL config only — never persist merged project overrides
+            // into the global file.
+            delete globalConfig.servers[name];
             if (existsSync(paths.configPath)) {
-              saveMcpSandboxConfig(paths.configPath, cfg);
+              saveMcpSandboxConfig(paths.configPath, globalConfig);
             }
-            rmSync(getServerProfilePath(paths.profilesDir, name), { force: true });
+            if (paths.projectConfigPath) {
+              resetMcpSandboxProjectOverrides(paths.projectConfigPath, [`servers.${name}`]);
+            }
+            rmSync(getServerProfilePath(projectProfilesDir, name), { force: true });
             clearServerLogs(paths.logsDir, name);
 
             return reloadAndBuildResult(
@@ -776,6 +1017,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
         applyPresetToTemplate(rawInput) {
           return withConfigLock(async () => {
             const input = isRecord(rawInput) ? rawInput : {};
+            const scope = readScope(rawInput);
             const presetId = typeof input.presetId === "string" ? input.presetId : "";
             const preset = getPresetById(presetId as PresetId);
             if (!preset) {
@@ -786,18 +1028,19 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
                 status,
               };
             }
-            const { config: cfg, parseError } = loadConfigState();
+            const { config: mergedCfg, globalConfig, parseError } = loadConfigState();
             if (parseError) {
               const status = await buildStatus();
               return { ok: false, message: parseError, status };
             }
-            cfg.template = preset;
-            saveMcpSandboxConfig(paths.configPath, cfg);
+            const targetCfg = scope === "project" && paths.projectConfigPath ? mergedCfg : globalConfig;
+            targetCfg.template = preset;
+            saveScopedConfig(scope, targetCfg, globalConfig);
             const status = await buildStatus();
             await emitChanged();
             return {
               ok: true,
-              message: `Loaded "${presetId}" preset into default template.`,
+              message: `Loaded "${presetId}" preset into ${scope === "project" ? "project " : "default "}template.`,
               status,
             };
           });
@@ -818,7 +1061,7 @@ export function createMcpSandboxPlugin(deps: McpSandboxPluginDeps = {}) {
             const nextProfile = normalizeProfile(input.config, cfg.template);
             writeServerEntry(cfg, name, nextEnabled, nextProfile);
             return `Updated sandbox configuration for "${name}".`;
-          });
+          }, readScope(rawInput));
         },
 
         async reloadMcps() {

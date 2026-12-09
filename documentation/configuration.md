@@ -5,7 +5,8 @@
 Configuration and generated runtime files are stored under your OpenCode config directory (respecting `OPENCODE_CONFIG_DIR` or `XDG_CONFIG_HOME`, defaulting to `~/.config/opencode`):
 
 - **Main config:** `~/.config/opencode/mcp-sandbox.json` (JSONC comments `//` and `/* ... */` are supported)
-- **Generated `srt` profiles:** `~/.config/opencode/mcp-sandbox/profiles/<server>-<hash>.json`
+- **Optional per-project config:** `<project>/.opencode/mcp-sandbox.json` — off by default, see [Per-project overrides](#per-project-overrides)
+- **Generated `srt` profiles:** `~/.config/opencode/mcp-sandbox/profiles/<project-hash>/<server>-<hash>.json` (one sub-directory per project, so two projects sandboxing the same server name never overwrite each other)
 - **Bounded audit logs:** `~/.config/opencode/mcp-sandbox/logs/<server>-<hash>.jsonl`
 
 Your `opencode.json` `mcp` section is **never modified** during normal sandboxing or blocking; it is only edited if you explicitly run **Uninstall** on a server (preserving JSONC comments and file permissions).
@@ -30,9 +31,11 @@ node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<
 {
   // Optional: override the srt runner command (defaults to bundled @bramvanoploo/sandbox-runtime)
   // "srtCommand": ["srt"],
-  // Optional: show/hide the prompt bubble and header toggle button (both default to true)
+  // Optional: show/hide the prompt bubble and header status icon (both default to true)
   // "showBubble": true,
   // "showHeaderButton": true,
+  // Optional: load <project>/.opencode/mcp-sandbox.json overrides (default: false)
+  // "loadProjectConfig": false,
   // Optional: block remote or all MCP servers by default (both default to false)
   // "blockRemoteByDefault": false,
   // "blockAllByDefault": false,
@@ -79,6 +82,20 @@ node .../mcp-log-wrapper.js --log ~/.config/opencode/mcp-sandbox/logs/<server>-<
   }
 }
 ```
+
+## Per-project overrides
+
+Projects can adjust sandbox rules through `<project>/.opencode/mcp-sandbox.json`. This is **off by default** — opt in by setting `"loadProjectConfig": true` in the global `mcp-sandbox.json` (or via the **Let projects add stricter rules** switch in **Settings → MCP Sandbox → Display & Controls**).
+
+Merge rules:
+
+- **Sandboxing** (`servers.<name>.enabled`): a server sandboxed globally stays sandboxed — a project cannot disable it. A project can enable sandboxing for servers that are not sandboxed globally.
+- **Blocking**: a global `blocked: true` always wins. An explicit `blocked: false` in the project file unblocks a server that is only blocked by a default flag (`blockRemoteByDefault` / `blockAllByDefault`).
+- **Default flags** (`blockRemoteByDefault`, `blockAllByDefault`): `true` in either file applies.
+- **Rules** (`template` and per-server `config`): fields in the project file override the global ones field-by-field.
+- **Display** (`showBubble`, `showHeaderButton`): project values apply as-is.
+
+The settings page has **Global** and per-project tabs. Project-scoped changes the merge would ignore (for example, disabling a globally sandboxed server) are rejected with an explanation instead of being silently reverted, and **Uninstall** clears a server's project overrides along with its global entry.
 
 ## Built-in Presets
 
